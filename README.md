@@ -28,6 +28,8 @@ Tap **My repositories** to choose a saved repo, add the one you typed or remove 
 ## Menu
 Tap ☰ for **Commit**, **Settings** (name, email, dark mode) and **App update**.
 
+A short guide appears on first launch. Open it again from ☰ > **How to use**.
+
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.
 - Commits go to the default branch until you switch. The choice is remembered for each repo.

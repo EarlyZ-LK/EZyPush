@@ -137,6 +137,7 @@ class MainActivity : Activity() {
         scrim.setOnClickListener { open(false) }
         drawer.addView(label("RepoPush", 22f).apply { typeface = Typeface.DEFAULT_BOLD })
         names.forEachIndexed { i, n -> drawer.addView(label(n, 17f).apply { setOnClickListener { show(i) } }) }
+        drawer.addView(label("How to use", 17f).apply { setOnClickListener { open(false); showGuide() } })
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(label("\u2630", 24f).apply { contentDescription = "Menu"; setOnClickListener { open(true) } })
         bar.addView(heading)
@@ -149,6 +150,7 @@ class MainActivity : Activity() {
         })
         show(state?.getInt("page") ?: 0)
         page = pages[0]
+        if (state == null && !prefs.getBoolean("guided", false)) showGuide()
 
         section("Repository")
         val repoName = field("Repository (owner/name)", "repo")
@@ -368,6 +370,20 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         @Suppress("DEPRECATION")
         if (!closeMenuOrGoHome()) super.onBackPressed()
+    }
+
+    private fun showGuide() {
+        android.app.AlertDialog.Builder(this).setTitle("How to use RepoPush")
+            .setMessage(listOf(
+                "1. Open \u2630 > Settings and enter your name and email.",
+                "2. On Commit, enter the repository as owner/name.",
+                "3. Tap Copy deploy key. On GitHub open the repo > Settings > Deploy keys, add it and tick Allow write access. Each repo needs its own key.",
+                "4. Choose files or a zip, or write a file.",
+                "5. Add a commit message and tap Commit & push. The result shows at the bottom.",
+                "Use Branch to switch branches and My repositories to move between repos."
+            ).joinToString("\n\n"))
+            .setPositiveButton("Got it") { _, _ -> prefs.edit().putBoolean("guided", true).apply() }
+            .show()
     }
 
     /** Keeps writes inside the repo and away from .git */
