@@ -30,6 +30,10 @@ class MainActivity : Activity() {
     private var dark = true
     private var nextId = 1000
     private lateinit var page: LinearLayout
+    private lateinit var pages: List<LinearLayout>
+    private lateinit var drawer: LinearLayout
+    private var current = 0
+    private var closeMenuOrGoHome: () -> Boolean = { false }
 
     private fun color(night: String, day: String) = Color.parseColor(if (dark) night else day)
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -60,7 +64,15 @@ class MainActivity : Activity() {
         e.background = shape(color("#18181B", "#F6F8FA"), color("#2C2C31", "#D0D7DE"))
         e.setPadding(dp(12), dp(12), dp(12), dp(12))
         if (lines == 1) e.setSingleLine() else { e.minLines = lines; e.gravity = Gravity.TOP }
-        saveAs?.let { e.setText(prefs.getString(it, "")) }
+        saveAs?.let { key ->
+            e.setText(prefs.getString(key, ""))
+            if (key != "repo") e.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) =
+                    prefs.edit().putString(key, s.toString()).apply()
+            })
+        }
         box.addView(e, gap())
     }
 
@@ -90,25 +102,53 @@ class MainActivity : Activity() {
         picked = state?.getStringArray("picked")?.map { Uri.parse(it) } ?: listOf()
         zip = state?.getString("zip")?.let { Uri.parse(it) }
 
-        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(20)) }
-        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
-        screen.addView(ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(screen)
-
-        page.addView(Switch(this).apply {
-            text = "RepoPush"; textSize = 22f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(color("#FFFFFF", "#111111"))
-            isChecked = dark
-            contentDescription = "Dark mode"
-            setOnCheckedChangeListener { view, on ->
-                if (busy) { if (on != dark) view.isChecked = dark }
-                else if (on != dark) { prefs.edit().putBoolean("dark", on).apply(); recreate() }
+        val names = listOf("Commit", "Settings", "App update")
+        pages = names.map { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(20)) } }
+        val ink = color("#FFFFFF", "#111111")
+        fun label(value: String, size: Float) = TextView(this).apply {
+            text = value; textSize = size; setTextColor(ink); setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val heading = label("", 20f).apply { typeface = Typeface.DEFAULT_BOLD }
+        drawer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE
+            setBackgroundColor(color("#0E0E10", "#FFFFFF")); setPadding(0, dp(16), 0, 0)
+        }
+        val scrim = View(this).apply { setBackgroundColor(0x99000000.toInt()); visibility = View.GONE }
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroller = ScrollView(this).apply { addView(body) }
+        fun open(show: Boolean) {
+            drawer.visibility = if (show) View.VISIBLE else View.GONE
+            scrim.visibility = drawer.visibility
+        }
+        fun show(i: Int) {
+            current = i
+            pages.forEachIndexed { n, p -> p.visibility = if (n == i) View.VISIBLE else View.GONE }
+            heading.text = names[i]
+            scroller.scrollTo(0, 0)
+            open(false)
+        }
+        closeMenuOrGoHome = {
+            when {
+                drawer.visibility == View.VISIBLE -> { open(false); true }
+                current != 0 -> { show(0); true }
+                else -> false
             }
-        }, gap(0))
-        page.addView(TextView(this).apply {
-            text = "Switch: dark mode"; textSize = 12f; gravity = Gravity.END
-            setTextColor(color("#77777F", "#777F88"))
+        }
+        scrim.setOnClickListener { open(false) }
+        drawer.addView(label("RepoPush", 22f).apply { typeface = Typeface.DEFAULT_BOLD })
+        names.forEachIndexed { i, n -> drawer.addView(label(n, 17f).apply { setOnClickListener { show(i) } }) }
+        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        bar.addView(label("\u2630", 24f).apply { contentDescription = "Menu"; setOnClickListener { open(true) } })
+        bar.addView(heading)
+        pages.forEach { body.addView(it) }
+        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
+        screen.addView(bar)
+        screen.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(FrameLayout(this).apply {
+            addView(screen); addView(scrim); addView(drawer, FrameLayout.LayoutParams(dp(250), -1))
         })
+        show(state?.getInt("page") ?: 0)
+        page = pages[0]
 
         section("Repository")
         val repoName = field("Repository (owner/name)", "repo")
@@ -140,8 +180,22 @@ class MainActivity : Activity() {
                 }
                 .show()
         }
+        val repoCard = box
+        page = pages[1]
+        section("Commit author")
         val author = field("Your name", "author")
         val email = field("Your email", "email")
+        section("Appearance")
+        box.addView(Switch(this).apply {
+            text = "Dark mode"; textSize = 15f; isChecked = dark
+            setTextColor(color("#F2F2F2", "#111111"))
+            setOnCheckedChangeListener { view, on ->
+                if (busy) { if (on != dark) view.isChecked = dark }
+                else if (on != dark) { prefs.edit().putBoolean("dark", on).apply(); recreate() }
+            }
+        }, gap())
+        box = repoCard
+        page = pages[0]
         fun repo(): Repo {
             val n = repoName.text.toString().trim().removeSuffix(".git")
             save(n)
@@ -224,7 +278,12 @@ class MainActivity : Activity() {
                 result
             }
         }
+        page = pages[2]
         section("App update")
+        box.addView(TextView(this).apply {
+            text = "Installed version " + packageManager.getPackageInfo(packageName, 0).versionName
+            setTextColor(color("#C9C9D1", "#333333"))
+        }, gap())
         val source = field("App update repo (owner/name)", "update")
         button("Update app") {
             val n = source.text.toString().trim()
@@ -301,7 +360,14 @@ class MainActivity : Activity() {
         super.onSaveInstanceState(out)
         out.putStringArray("picked", picked.map { it.toString() }.toTypedArray())
         out.putString("zip", zip?.toString())
+        out.putInt("page", current)
         out.putString("status", status.text.toString())
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        @Suppress("DEPRECATION")
+        if (!closeMenuOrGoHome()) super.onBackPressed()
     }
 
     /** Keeps writes inside the repo and away from .git */

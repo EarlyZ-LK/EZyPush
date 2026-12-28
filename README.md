@@ -22,10 +22,11 @@ Each build on `main` or `master` publishes the APK to the `apk` branch. Enter th
 
 **Zip upload:** tap **Choose zip** to unpack a zip into the repo (or into the folder you entered), including hidden files like `.github` and `.gitignore`. It adds and replaces files but never deletes them. Files matched by `.gitignore` are skipped.
 
-The switch at the top changes between black (dark) and light mode.
-
 ## Repository list
 Tap **My repositories** to choose a saved repo, add the one you typed or remove it. Repos you use are added automatically. Removing one keeps its deploy key on the phone.
+
+## Menu
+Tap ☰ for **Commit**, **Settings** (name, email, dark mode) and **App update**.
 
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.
