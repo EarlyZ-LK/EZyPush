@@ -9,10 +9,12 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.*
 import java.io.File
+import java.util.zip.ZipInputStream
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
     private var picked = listOf<Uri>()
+    private var zip: Uri? = null
     private lateinit var box: LinearLayout
     private lateinit var status: TextView
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
@@ -87,11 +89,19 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1)
         }
+        button("Choose zip (keeps hidden files)") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE), 2)
+        }
+        val strip = CheckBox(this).apply { text = "Remove the zip's top folder"; isChecked = true }
+        box.addView(strip)
         val path = field("Or write a file: path, e.g. notes/today.md")
         val content = field("File content (replaces the whole file)", lines = 6)
         val message = field("Commit message")
         button("Commit & push") {
             val files = picked
+            val archive = zip
+            val stripTop = strip.isChecked
             val dir = folder.text.toString().trim().trim('/')
             val p = path.text.toString().trim()
             val text = content.text.toString()
@@ -100,18 +110,43 @@ class MainActivity : Activity() {
             val mail = email.text.toString().ifBlank { "repopush@localhost" }
             val branch = prefs.getString(branchKey(), null)
             run {
-                require(files.isNotEmpty() || p.isNotEmpty()) { "Choose files or enter a file path" }
+                require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
                 val result = repo().commitAndPush(msg, who, mail, branch) { root ->
+                    archive?.let { unzip(it, root, dir, stripTop) }
                     for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
                         .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
                     if (p.isNotEmpty()) target(root, p).writeText(text)
                 }
-                runOnUiThread { picked = emptyList() }
+                runOnUiThread { picked = emptyList(); zip = null }
                 result
             }
         }
         status = TextView(this).apply { textSize = 15f; setTextIsSelectable(true) }
         box.addView(status)
+    }
+
+    private fun eachEntry(uri: Uri, action: (String, ZipInputStream) -> Unit) {
+        ZipInputStream(contentResolver.openInputStream(uri)!!.buffered()).use { z ->
+            while (true) {
+                val entry = z.nextEntry ?: break
+                val parts = entry.name.split("/")
+                if (!entry.isDirectory && parts[0] != "__MACOSX" && parts.none { it.equals(".git", true) })
+                    action(entry.name, z)
+            }
+        }
+    }
+
+    private fun unzip(uri: Uri, root: File, dir: String, stripTop: Boolean) {
+        val names = mutableListOf<String>()
+        eachEntry(uri) { name, _ -> names.add(name) }
+        require(names.isNotEmpty()) { "No files found in that zip" }
+        val top = names[0].substringBefore('/') + "/"
+        // A hidden top folder such as .github is real content, so keep it
+        val prefix = if (stripTop && !top.startsWith(".") && names.all { it.startsWith(top) }) top else ""
+        eachEntry(uri) { name, z ->
+            val path = listOf(dir, name.removePrefix(prefix)).filter { it.isNotEmpty() }.joinToString("/")
+            target(root, path).outputStream().use { z.copyTo(it) }
+        }
     }
 
     /** Keeps writes inside the repo and away from .git */
@@ -143,6 +178,11 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         if (res != RESULT_OK || data == null) return
+        if (req == 2) {
+            zip = data.data
+            status.text = "Selected zip: " + (zip?.let { nameOf(it) } ?: "none")
+            return
+        }
         val clip = data.clipData
         picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
         status.text = "Selected: " + picked.joinToString { nameOf(it) }
