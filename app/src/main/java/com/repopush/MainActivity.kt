@@ -1,6 +1,8 @@
 package com.repopush
 
 import android.app.Activity
+import android.app.PendingIntent
+import android.content.pm.PackageInstaller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -121,8 +123,45 @@ class MainActivity : Activity() {
                 result
             }
         }
+        val source = field("App update repo (owner/name)", "update")
+        button("Update app") {
+            val n = source.text.toString().trim()
+            run {
+                require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the app's repo as owner/name" }
+                prefs.edit().putString("update", n).apply()
+                @Suppress("DEPRECATION")
+                val installed = packageManager.getPackageInfo(packageName, 0).versionCode
+                val apk = Repo(filesDir, n).fetchUpdate(File(cacheDir, "update"), installed)
+                if (apk == null) "Already up to date." else { install(apk); "Confirm the update when asked." }
+            }
+        }
         status = TextView(this).apply { textSize = 15f; setTextIsSelectable(true) }
         box.addView(status)
+    }
+
+    private fun install(apk: File) {
+        val installer = packageManager.packageInstaller
+        val id = installer.createSession(PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL))
+        installer.openSession(id).use { session ->
+            session.openWrite("apk", 0, apk.length()).use { out ->
+                apk.inputStream().use { it.copyTo(out) }
+                session.fsync(out)
+            }
+            val back = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java).setAction("install"),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+            session.commit(back.intentSender)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        if (intent?.action != "install") return
+        val code = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -999)
+        if (code == PackageInstaller.STATUS_PENDING_USER_ACTION)
+            startActivity(intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+        else if (code != PackageInstaller.STATUS_SUCCESS)
+            status.text = "Update failed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
     }
 
     private fun eachEntry(uri: Uri, action: (String, ZipInputStream) -> Unit) {

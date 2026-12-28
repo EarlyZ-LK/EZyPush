@@ -55,6 +55,18 @@ class Repo(base: File, val name: String) {
             .call().map { it.name.removePrefix("refs/heads/") }.sorted()
     }
 
+    /** Returns the APK from the "apk" branch if it is newer than the installed app. */
+    fun fetchUpdate(dir: File, installed: Int): File? {
+        publicKey()
+        dir.deleteRecursively()
+        Git.cloneRepository().setURI(url).setDirectory(dir).setCloneAllBranches(false)
+            .setBranchesToClone(listOf("refs/heads/apk")).setBranch("refs/heads/apk")
+            .setTransportConfigCallback(ssh).call().close()
+        val apk = File(dir, "RepoPush.apk")
+        check(apk.exists()) { "No build found on the apk branch yet" }
+        return apk.takeIf { File(dir, "version.txt").readText().trim().toInt() > installed }
+    }
+
     /** Fresh copy of the remote, apply changes, commit, push. */
     fun commitAndPush(message: String, author: String, email: String, wanted: String?, apply: (File) -> Unit): String {
         publicKey()
