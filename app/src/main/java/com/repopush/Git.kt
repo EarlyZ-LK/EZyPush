@@ -8,8 +8,8 @@ import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.SshTransport
-import org.eclipse.jgit.transport.ssh.jsch.JschConfigSessionFactory
-import org.eclipse.jgit.transport.ssh.jsch.OpenSshConfig
+import org.eclipse.jgit.transport.JschConfigSessionFactory
+import org.eclipse.jgit.transport.OpenSshConfig
 import org.eclipse.jgit.util.FS
 import java.io.File
 
@@ -47,16 +47,32 @@ class Repo(base: File, val name: String) {
         }
     }
 
+    private val url = "ssh://git@ssh.github.com:443/$name.git"
+
+    fun branches(): List<String> {
+        publicKey()
+        return Git.lsRemoteRepository().setRemote(url).setHeads(true).setTransportConfigCallback(ssh)
+            .call().map { it.name.removePrefix("refs/heads/") }.sorted()
+    }
+
     /** Fresh copy of the remote, apply changes, commit, push. */
-    fun commitAndPush(message: String, author: String, email: String, apply: (File) -> Unit): String {
+    fun commitAndPush(message: String, author: String, email: String, wanted: String?, apply: (File) -> Unit): String {
         publicKey()
         if (!File(work, ".git/config").exists()) {
             work.deleteRecursively()
-            Git.cloneRepository().setURI("ssh://git@ssh.github.com:443/$name.git")
+            Git.cloneRepository().setURI(url)
                 .setDirectory(work).setTransportConfigCallback(ssh).call().close()
         }
         Git.open(work).use { git ->
             git.fetch().setTransportConfigCallback(ssh).setRemoveDeletedRefs(true).call()
+            if (wanted != null && wanted != git.repository.branch) {
+                checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
+                git.reset().setMode(ResetCommand.ResetType.HARD).call()
+                git.clean().setForce(true).setCleanDirectories(true).call()
+                git.checkout().setName(wanted)
+                    .setCreateBranch(git.repository.findRef("refs/heads/$wanted") == null)
+                    .setStartPoint("origin/$wanted").call()
+            }
             val branch = git.repository.branch
             git.repository.resolve("refs/remotes/origin/$branch")?.let {
                 git.reset().setMode(ResetCommand.ResetType.HARD).setRef(it.name).call()

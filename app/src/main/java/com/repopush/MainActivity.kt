@@ -24,7 +24,7 @@ class MainActivity : Activity() {
         box.addView(e)
     }
 
-    private fun button(label: String, action: () -> Unit) = Button(this).also {
+    private fun button(label: String, action: () -> Unit): Button = Button(this).also {
         it.text = label
         it.setOnClickListener { action() }
         box.addView(it)
@@ -46,6 +46,32 @@ class MainActivity : Activity() {
                 .putString("email", email.text.toString()).apply()
             return Repo(filesDir, n)
         }
+
+        lateinit var branchButton: Button
+        fun branchKey() = "branch:" + repoName.text.toString().trim().removeSuffix(".git")
+        fun showBranch() { branchButton.text = "Branch: " + (prefs.getString(branchKey(), null) ?: "default") }
+        branchButton = button("") {
+            run {
+                val r = repo()
+                val list = r.branches()
+                check(list.isNotEmpty()) { "No branches yet. Make the first commit." }
+                runOnUiThread {
+                    android.app.AlertDialog.Builder(this).setTitle("Switch branch")
+                        .setItems(list.toTypedArray()) { _, i ->
+                            prefs.edit().putString("branch:" + r.name, list[i]).apply()
+                            showBranch()
+                            status.text = "Switched to " + list[i]
+                        }.show()
+                }
+                "Found ${list.size} branch(es)."
+            }
+        }
+        showBranch()
+        repoName.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = showBranch()
+        })
 
         button("Copy deploy key") {
             run {
@@ -72,9 +98,10 @@ class MainActivity : Activity() {
             val msg = message.text.toString().ifBlank { "Update from phone" }
             val who = author.text.toString().ifBlank { "RepoPush" }
             val mail = email.text.toString().ifBlank { "repopush@localhost" }
+            val branch = prefs.getString(branchKey(), null)
             run {
                 require(files.isNotEmpty() || p.isNotEmpty()) { "Choose files or enter a file path" }
-                val result = repo().commitAndPush(msg, who, mail) { root ->
+                val result = repo().commitAndPush(msg, who, mail, branch) { root ->
                     for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
                         .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
                     if (p.isNotEmpty()) target(root, p).writeText(text)
