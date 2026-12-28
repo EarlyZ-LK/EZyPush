@@ -1,0 +1,24 @@
+plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
+android {
+  namespace 'com.repopush'
+  compileSdk 34
+  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName '1.12' }
+  signingConfigs {
+    debug {
+      if (System.getenv('KEYSTORE')) {
+        storeFile file(System.getenv('KEYSTORE')); storeType 'pkcs12'; keyAlias 'repopush'
+        storePassword System.getenv('SIGNING_PASSWORD'); keyPassword System.getenv('SIGNING_PASSWORD')
+      }
+    }
+  }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+  kotlinOptions { jvmTarget = '17' }
+  packaging { resources { excludes += ['about.html', 'plugin.properties', 'META-INF/*', 'OSGI-INF/**'] } }
+  lint { checkReleaseBuilds false }
+}
+dependencies {
+  implementation 'org.eclipse.jgit:org.eclipse.jgit:5.13.3.202401111512-r'
+  implementation('org.eclipse.jgit:org.eclipse.jgit.ssh.jsch:5.13.3.202401111512-r') { exclude group: 'com.jcraft' }
+  implementation 'com.github.mwiede:jsch:0.2.17'
+  implementation 'org.slf4j:slf4j-nop:1.7.36'
+}
