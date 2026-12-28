@@ -25,6 +25,28 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private var picked = listOf<Uri>()
     private var zip: Uri? = null
+    private lateinit var chosen: LinearLayout
+
+    private fun showChosen() {
+        chosen.removeAllViews()
+        fun row(label: String, remove: (() -> Unit)?) {
+            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            line.addView(TextView(this).apply {
+                text = label; textSize = 14f
+                setTextColor(if (remove == null) color("#77777F", "#777F88") else color("#F2F2F2", "#111111"))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            if (remove != null) line.addView(TextView(this).apply {
+                text = "\u2715"; textSize = 20f; contentDescription = "Remove $label"
+                setTextColor(color("#FF7B72", "#CF222E")); setPadding(dp(14), dp(8), dp(8), dp(8))
+                setOnClickListener { remove(); showChosen() }
+            })
+            chosen.addView(line, gap(6))
+        }
+        fun safeName(uri: Uri) = runCatching { nameOf(uri) }.getOrDefault("file")
+        zip?.let { row("\uD83D\uDCE6 " + safeName(it)) { zip = null } }
+        for (uri in picked) row("\uD83D\uDCC4 " + safeName(uri)) { picked = picked - uri }
+        if (zip == null && picked.isEmpty()) row("No files chosen", null)
+    }
     private lateinit var box: LinearLayout
     private lateinit var status: TextView
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
@@ -176,10 +198,19 @@ class MainActivity : Activity() {
                 }.show()
         }
         showRepo()
+        var lastRepo = typed()
         repoName.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) = showRepo()
+            override fun afterTextChanged(s: android.text.Editable?) {
+                showRepo()
+                if (typed() != lastRepo) {
+                    lastRepo = typed()
+                    picked = emptyList()
+                    zip = null
+                    if (::chosen.isInitialized) showChosen()
+                }
+            }
         })
         val repoCard = box
         page = pages[1]
@@ -236,6 +267,9 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE), 2)
         }
+        chosen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(chosen, gap(6))
+        showChosen()
         val strip = CheckBox(this).apply { id = nextId++; setTextColor(color("#F2F2F2", "#111111")); text = "Remove the zip's top folder"; isChecked = true }
         box.addView(strip)
         val path = field("Or write a file: path, e.g. notes/today.md")
@@ -300,7 +334,7 @@ class MainActivity : Activity() {
                         .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
                     if (p.isNotEmpty()) target(root, p).writeText(text)
                 }
-                runOnUiThread { picked = emptyList(); zip = null }
+                runOnUiThread { picked = emptyList(); zip = null; showChosen() }
                 result
             }
         }
@@ -586,11 +620,13 @@ class MainActivity : Activity() {
         }
         if (req == 2) {
             zip = data.data
-            status.text = "Selected zip: " + (zip?.let { nameOf(it) } ?: "none")
+            showChosen()
+            status.text = "Zip chosen"
             return
         }
         val clip = data.clipData
         picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
-        status.text = "Selected: " + picked.joinToString { nameOf(it) }
+        showChosen()
+        status.text = "${picked.size} file(s) chosen"
     }
 }

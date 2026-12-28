@@ -27,6 +27,9 @@ Tap ☰ for **Commit**, **Repo setup**, **Pull & compare**, **Settings** (dark m
 
 A short guide appears on first launch. Open it again from ☰ > **How to use**.
 
+## Chosen files
+Chosen files and zips are listed on **Commit**. Tap ✕ to remove one. Switching repository clears them.
+
 ## Preview
 Before pushing, tap **Preview changes** to list the files the commit would add or modify.
 
