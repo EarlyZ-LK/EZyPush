@@ -72,7 +72,7 @@ class Repo(base: File, val name: String) {
     }
 
     /** Clones if needed, then makes the local copy match GitHub. */
-    private fun sync(wanted: String?): Git {
+    private fun sync(wanted: String?, fetch: Boolean = true): Git {
         publicKey()
         if (!File(work, ".git/config").exists()) {
             work.deleteRecursively()
@@ -81,7 +81,7 @@ class Repo(base: File, val name: String) {
         }
         val git = Git.open(work)
         try {
-            git.fetch().setTransportConfigCallback(ssh).setRemoveDeletedRefs(true).call()
+            if (fetch) git.fetch().setTransportConfigCallback(ssh).setRemoveDeletedRefs(true).call()
             if (wanted != null && wanted != git.repository.branch) {
                 checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
                 git.reset().setMode(ResetCommand.ResetType.HARD).call()
@@ -90,8 +90,12 @@ class Repo(base: File, val name: String) {
                     .setCreateBranch(git.repository.findRef("refs/heads/$wanted") == null)
                     .setStartPoint("origin/$wanted").call()
             }
-            git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.let {
-                git.reset().setMode(ResetCommand.ResetType.HARD).setRef(it.name).call()
+            // Follow GitHub only when there are no unpushed local commits to lose
+            val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}")
+            if (git.repository.resolve("HEAD") != null || remote != null) {
+                val reset = git.reset().setMode(ResetCommand.ResetType.HARD)
+                if (remote != null && unpushed(git).isEmpty()) reset.setRef(remote.name)
+                reset.call()
                 git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
             }
         } catch (e: Throwable) {
@@ -162,19 +166,84 @@ class Repo(base: File, val name: String) {
         }
     }
 
-    /** Fresh copy of the remote, apply changes, commit, push. */
-    fun commitAndPush(message: String, author: String, email: String, wanted: String?, apply: (File) -> Unit): String {
+    private fun unpushed(git: Git): List<RevCommit> {
+        val head = git.repository.resolve("HEAD") ?: return emptyList()
+        val log = git.log().add(head)
+        git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.let { log.not(it) }
+        return log.call().toList()
+    }
+
+    private fun behind(git: Git): Int {
+        val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}") ?: return 0
+        val log = git.log().add(remote)
+        git.repository.resolve("HEAD")?.let { log.not(it) }
+        return log.call().count()
+    }
+
+    private fun summary(git: Git) =
+        "Branch ${git.repository.branch}: ${unpushed(git).size} to push, ${behind(git)} behind"
+
+    fun cloneLocal(wanted: String?): String {
+        val had = File(work, ".git/config").exists()
+        sync(wanted, fetch = false).use {
+            return (if (had) "Already cloned. " else "Cloned. ") + summary(it)
+        }
+    }
+
+    fun fetch(wanted: String?): String = sync(wanted).use { "Fetched. " + summary(it) }
+
+    /** Local commits and changed files compared with GitHub. */
+    fun pending(wanted: String?): String = sync(wanted).use { git ->
+        val repo = git.repository
+        val remote = repo.resolve("refs/remotes/origin/${repo.branch}")
+        val head = repo.resolve("HEAD") ?: return@use "Nothing committed yet."
+        val files = repo.newObjectReader().use { reader ->
+            fun tree(id: ObjectId) = CanonicalTreeParser(null, reader, repo.resolve(id.name + "^{tree}"))
+            val old = if (remote == null) org.eclipse.jgit.treewalk.EmptyTreeIterator() else tree(remote)
+            git.diff().setOldTree(old).setNewTree(tree(head)).setShowNameAndStatusOnly(true).call()
+                .joinToString("\n") {
+                    it.changeType.name.take(1) + "\t" + if (it.changeType == DiffEntry.ChangeType.DELETE) it.oldPath else it.newPath
+                }
+        }
+        val warning = if (behind(git) > 0 && unpushed(git).isNotEmpty())
+            "\nGitHub has newer commits, so a push will be rejected." else ""
+        summary(git) + warning + "\n" + lines(unpushed(git)) + "\n" + files.ifEmpty { "No file differences." }
+    }
+
+    private fun send(git: Git): String {
+        for (result in git.push().setTransportConfigCallback(ssh).add("HEAD").call())
+            for (u in result.remoteUpdates)
+                check(u.status == RemoteRefUpdate.Status.OK || u.status == RemoteRefUpdate.Status.UP_TO_DATE) {
+                    "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, discard local commits and commit again."
+                }
+        return "Pushed to ${git.repository.branch}"
+    }
+
+    fun push(wanted: String?): String = sync(wanted).use { git ->
+        if (unpushed(git).isEmpty()) "Nothing to push." else send(git)
+    }
+
+    fun discard(wanted: String?): String {
+        var empty = false
         sync(wanted).use { git ->
-            val branch = git.repository.branch
+            val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}")
+            if (remote == null) empty = true
+            else git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name).call()
+        }
+        if (empty) work.deleteRecursively()
+        return "Local commits discarded."
+    }
+
+    fun commitAndPush(message: String, author: String, email: String, wanted: String?, push: Boolean,
+                      apply: (File) -> Unit): String {
+        sync(wanted, fetch = push).use { git ->
             apply(work)
             git.add().addFilepattern(".").call()
             if (git.status().call().isClean) return "Nothing changed, so nothing to commit."
             val commit = git.commit().setMessage(message).setAuthor(author, email)
                 .setCommitter(author, email).call()
-            for (result in git.push().setTransportConfigCallback(ssh).add("HEAD").call())
-                for (u in result.remoteUpdates)
-                    check(u.status == RemoteRefUpdate.Status.OK) { "Push rejected: ${u.status} ${u.message ?: ""}" }
-            return "Pushed ${commit.name.take(7)} to $branch"
+            return if (push) send(git) + " (${commit.name.take(7)})"
+            else "Committed ${commit.name.take(7)} locally. " + summary(git)
         }
     }
 }

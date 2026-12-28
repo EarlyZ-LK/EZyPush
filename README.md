@@ -30,6 +30,9 @@ A short guide appears on first launch. Open it again from ☰ > **How to use**.
 ## Chosen files
 Chosen files and zips are listed on **Commit**. Tap ✕ to remove one. Switching repository clears them.
 
+## Local repo
+**Clone** and **Fetch** keep a copy on the phone. **Commit to local** saves without pushing, **Compare with GitHub** shows what differs and **Push** uploads it. **Discard local commits** returns to the GitHub version.
+
 ## Preview
 In the change list, a green **+** marks a new file and an amber dot marks a modified one.
 

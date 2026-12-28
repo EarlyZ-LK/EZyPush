@@ -257,6 +257,15 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) = showBranch()
         })
 
+        section("Local repo")
+        button("Clone") {
+            val branch = prefs.getString(branchKey(), null)
+            run { repo().cloneLocal(branch) }
+        }
+        button("Fetch") {
+            val branch = prefs.getString(branchKey(), null)
+            run { repo().fetch(branch) }
+        }
         section("Files")
         val folder = field("Folder in repo (blank = root)")
         button("Choose files") {
@@ -312,7 +321,7 @@ class MainActivity : Activity() {
                 "Preview ready. Nothing was pushed."
             }
         }
-        button("Commit & push", true) {
+        fun doCommit(push: Boolean) {
             val files = picked
             val archive = zip
             val stripTop = strip.isChecked
@@ -325,7 +334,7 @@ class MainActivity : Activity() {
             val branch = prefs.getString(branchKey(), null)
             run {
                 require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
-                val result = repo().commitAndPush(msg, who, mail, branch) { root ->
+                val result = repo().commitAndPush(msg, who, mail, branch, push) { root ->
                     archive?.let { unzip(it, root, dir, stripTop) }
                     for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
                         .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
@@ -334,6 +343,26 @@ class MainActivity : Activity() {
                 runOnUiThread { picked = emptyList(); zip = null; showChosen() }
                 result
             }
+        }
+        fun onRepo(job: (Repo, String?) -> String) {
+            val branch = prefs.getString(branchKey(), null)
+            run { job(repo(), branch) }
+        }
+        button("Commit to local") { doCommit(false) }
+        button("Compare with GitHub") {
+            onRepo { r, b ->
+                val result = r.pending(b)
+                runOnUiThread { showPreview(result) }
+                "Compare ready."
+            }
+        }
+        button("Push", true) { onRepo { r, b -> r.push(b) } }
+        button("Commit & push") { doCommit(true) }
+        button("Discard local commits") {
+            android.app.AlertDialog.Builder(this).setTitle("Discard local commits?")
+                .setMessage("Unpushed commits on this branch will be lost.")
+                .setPositiveButton("Discard") { _, _ -> onRepo { r, b -> r.discard(b) } }
+                .setNegativeButton("Cancel", null).show()
         }
         page = pages[2]
         section("App update")
@@ -462,7 +491,7 @@ class MainActivity : Activity() {
                 }
                 val delete = button("Delete") {
                     if (!busy) android.app.AlertDialog.Builder(this).setTitle("Delete $n?")
-                        .setMessage("Removes it and its deploy key from this phone. Nothing on GitHub is deleted. If this is the app update repo, updates will need a new key.")
+                        .setMessage("Removes it, its deploy key and any unpushed commits from this phone. Nothing on GitHub is deleted. If this is the app update repo, updates will need a new key.")
                         .setPositiveButton("Delete") { _, _ ->
                             if (!busy) {
                                 dirOf(n).deleteRecursively()
@@ -578,11 +607,13 @@ class MainActivity : Activity() {
         for (line in lines.take(301)) {
             if (!line.contains('\t')) { list.addView(text(line), gap(4)); continue }
             val added = line.startsWith("A")
-            val tint = if (added) color("#3FB950", "#1A7F37") else color("#D29922", "#9A6700")
-            val badge = text(if (added) "+" else "\u2022").apply {
+            val deleted = line.startsWith("D")
+            val tint = if (added) color("#3FB950", "#1A7F37")
+                else if (deleted) color("#FF7B72", "#CF222E") else color("#D29922", "#9A6700")
+            val badge = text(if (added) "+" else if (deleted) "\u2212" else "\u2022").apply {
                 gravity = Gravity.CENTER; includeFontPadding = false; setTextColor(tint)
                 typeface = Typeface.DEFAULT_BOLD
-                contentDescription = if (added) "New file" else "Modified file"
+                contentDescription = if (added) "New file" else if (deleted) "Deleted file" else "Modified file"
                 background = shape(Color.TRANSPARENT, tint).apply { cornerRadius = dp(5).toFloat() }
             }
             val path = line.substringAfter('\t')
