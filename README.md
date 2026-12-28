@@ -31,6 +31,8 @@ A short guide appears on first launch. Open it again from ☰ > **How to use**.
 Chosen files and zips are listed on **Commit**. Tap ✕ to remove one. Switching repository clears them.
 
 ## Preview
+In the change list, a green **+** marks a new file and an amber dot marks a modified one.
+
 Before pushing, tap **Preview changes** to list the files the commit would add or modify.
 
 ## Pull and compare

@@ -148,9 +148,9 @@ class Repo(base: File, val name: String) {
                 apply(work)
                 git.add().addFilepattern(".").call()
                 val state = git.status().call()
-                val found = (state.added.map { "\u2795 $it" } + state.changed.map { "\u270F\uFE0F $it" })
-                    .sortedBy { it.substringAfter(' ') }
-                return "Branch $branch\n\u2795 ${state.added.size} new   \u270F\uFE0F ${state.changed.size} modified\n\n" +
+                val found = (state.added.map { "A\t$it" } + state.changed.map { "M\t$it" })
+                    .sortedBy { it.substringAfter('\t') }
+                return "Branch $branch: ${state.added.size} new, ${state.changed.size} modified\n" +
                     found.joinToString("\n").ifEmpty { "Nothing would change." }
             } finally {
                 if (git.repository.resolve("HEAD") == null) work.deleteRecursively()

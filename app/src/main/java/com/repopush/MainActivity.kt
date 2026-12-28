@@ -308,10 +308,7 @@ class MainActivity : Activity() {
                         .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
                     if (p.isNotEmpty()) target(root, p).writeText(text)
                 }
-                runOnUiThread {
-                    android.app.AlertDialog.Builder(this).setTitle("Preview").setMessage(result)
-                        .setPositiveButton("Close", null).show()
-                }
+                runOnUiThread { showPreview(result) }
                 "Preview ready. Nothing was pushed."
             }
         }
@@ -569,6 +566,38 @@ class MainActivity : Activity() {
     override fun onBackPressed() {
         @Suppress("DEPRECATION")
         if (!closeMenuOrGoHome()) super.onBackPressed()
+    }
+
+    /** Change list with a badge per file: green + is new, amber dot is modified. */
+    private fun showPreview(result: String) {
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
+        fun text(value: CharSequence) = TextView(this).apply {
+            text = value; textSize = 14f; setTextColor(color("#F2F2F2", "#111111"))
+        }
+        val lines = result.lines()
+        for (line in lines.take(301)) {
+            if (!line.contains('\t')) { list.addView(text(line), gap(4)); continue }
+            val added = line.startsWith("A")
+            val tint = if (added) color("#3FB950", "#1A7F37") else color("#D29922", "#9A6700")
+            val badge = text(if (added) "+" else "\u2022").apply {
+                gravity = Gravity.CENTER; includeFontPadding = false; setTextColor(tint)
+                typeface = Typeface.DEFAULT_BOLD
+                contentDescription = if (added) "New file" else "Modified file"
+                background = shape(Color.TRANSPARENT, tint).apply { cornerRadius = dp(5).toFloat() }
+            }
+            val path = line.substringAfter('\t')
+            val name = android.text.SpannableString(path)
+            name.setSpan(android.text.style.ForegroundColorSpan(color("#8B8B93", "#6E7781")),
+                0, path.lastIndexOf('/') + 1, 0)
+            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            row.addView(text(name), LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(badge, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(10) })
+            list.addView(row, gap(10))
+        }
+        if (lines.size > 301) list.addView(text("And ${lines.size - 301} more"), gap())
+        android.app.AlertDialog.Builder(this).setTitle("Changes")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setPositiveButton("Close", null).show()
     }
 
     private fun showGuide() {
