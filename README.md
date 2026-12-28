@@ -11,38 +11,39 @@ Commit and push to a public or private GitHub repo from Android, using a deploy 
 In the app's repo, go to Settings > Secrets and variables > Actions and add `SIGNING_KEY` and `SIGNING_PASSWORD`. Keep a private backup of both and never commit them.
 
 ## Updating the app
-Each build on `main` or `master` publishes the APK to the `apk` branch. Enter this repo under **App update repo** and tap **Update app**. Its deploy key must be added to the repo. Allow "Install unknown apps" if Android asks.
+Each build on `main` or `master` publishes the APK to the `apk` branch. Open **Settings > App update**, enter this repo under **App update repo** and tap **Update app**. Its deploy key must be added to the repo. Allow "Install unknown apps" if Android asks.
 
 ## Use
-1. Open ☰ > **Repo setup**, add `owner/name` and tap **Copy key**.
+1. Open **Repos**, add `owner/name` and tap **Copy key**.
 2. On GitHub: repo > Settings > Deploy keys > Add deploy key. Tick **Allow write access**.
-3. On **Commit**, choose the repository and set the commit author.
-4. Choose files or a zip, or write a file, then tap **Commit & push**.
+3. On **Commit**, choose the repository and branch. Tap the profile at the top to set the commit author.
+4. Tap **Files**, **ZIP** or **Write**. Set **Folder** for imported files and ZIP contents. Written file paths start at the repository root.
+5. Enter a commit message, tap **Preview** to check changes, then tap **Commit & push**.
 
 ## Repo setup
-Open ☰ > **Repo setup** to add, edit or delete repos and copy each deploy key. Editing keeps the key. Deleting removes it from the phone only. Set the commit author in the **Commit** section.
+Open **Repos** to add, edit or delete repos and copy each deploy key. Tap a repo name to open it on **Commit**. Renaming keeps the key and removes the local copy, including unpushed commits. Deleting removes the repo and key from this phone only.
 
-## Menu
-Tap ☰ for **Commit**, **Repo setup**, **Pull & compare**, **Settings** (dark mode) and **App update**.
+## Navigation
+Use the bottom tabs to switch between **Commit**, **Sync**, **Repos** and **Settings**. Settings includes dark mode, commit author, app updates and the guide.
 
-A short guide appears on first launch. Open it again from ☰ > **How to use**.
+A short guide appears on first launch. Tap the question mark to reopen it.
 
 ## Chosen files
 Chosen files and zips are listed on **Commit**. Tap ✕ to remove one. Switching repository clears them.
 
 ## Local repo
-**Clone** and **Fetch** keep a copy on the phone. **Commit to local** saves without pushing, **Compare with GitHub** shows what differs and **Push** uploads it. **Discard local commits** returns to the GitHub version.
+On **Sync**, **Clone** and **Fetch** keep a copy on the phone. **Commit to local** on the Commit tab saves without pushing. On **Sync**, **Compare with GitHub** shows what differs and **Push local commits** uploads it. **Discard local commits** returns to the GitHub version.
 
 ## Viewing files
-**View files** opens the files in the local copy. In **Preview changes** or **Compare with GitHub**, tap a file to see added and removed lines.
+**Sync > View files** opens the files in the local copy. In **Preview** or **Compare with GitHub**, tap a file to see added and removed lines.
 
 ## Preview
 In the change list, a green **+** marks a new file and an amber dot marks a modified one.
 
-Before pushing, tap **Preview changes** to list the files the commit would add or modify.
+Before pushing, tap **Preview** to list the files the commit would add or modify.
 
 ## Pull and compare
-Open ☰ > **Pull & compare**. **Pull** lists new commits, **Compare with branch** shows how two branches on GitHub differ, and **Save copy as zip** exports the latest files.
+Open **Sync**. **Pull** lists new commits, **Compare with branch** shows how two branches on GitHub differ, and **Save copy as ZIP** exports the latest files.
 
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.

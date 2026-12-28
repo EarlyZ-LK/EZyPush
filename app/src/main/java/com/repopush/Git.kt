@@ -105,6 +105,9 @@ class Repo(base: File, val name: String) {
                 if (remote != null && unpushed(git).isEmpty()) reset.setRef(remote.name)
                 reset.call()
                 git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
+            } else {
+                work.listFiles()?.filter { it.name != ".git" }?.forEach { it.deleteRecursively() }
+                File(git.repository.directory, "index").delete()
             }
         } catch (e: Throwable) {
             git.close()

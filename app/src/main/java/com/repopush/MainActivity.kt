@@ -2,19 +2,28 @@ package com.repopush
 
 import android.app.Activity
 import android.app.PendingIntent
-import android.graphics.Color
-import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
-import android.os.Build
-import android.view.Gravity
-import android.view.View
-import android.content.pm.PackageInstaller
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.res.Configuration
+import android.content.res.ColorStateList
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.text.InputType
+import android.text.SpannableString
+import android.text.SpannableStringBuilder
+import android.text.style.ForegroundColorSpan
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import java.io.File
 import java.util.zip.ZipEntry
@@ -23,531 +32,931 @@ import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
+    private enum class Page(val title: String, val icon: Icon) {
+        COMMIT("Commit", Icon.COMMIT), SETTINGS("Settings", Icon.SETTINGS),
+        UPDATE("App update", Icon.DOWNLOAD), SYNC("Sync", Icon.SYNC), REPOS("Repos", Icon.REPO)
+    }
+
+    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+    private lateinit var ui: Ui
+    private lateinit var pages: Map<Page, LinearLayout>
+    private lateinit var scroller: ScrollView
+    private lateinit var nav: LinearLayout
+    private lateinit var bar: LinearLayout
+    private lateinit var author: Button
+    private lateinit var notice: LinearLayout
+    private lateinit var status: TextView
+    private lateinit var spinner: ProgressBar
+    private lateinit var noticeIcon: TextView
+    private lateinit var dismissNotice: Button
+    private var current = Page.COMMIT
+    private var busy = false
+    private var failed = false
+
+    private var selected = ""
+    private val branch get() = prefs.getString("branch:$selected", null)
+    private lateinit var repoList: LinearLayout
+    private lateinit var output: TextView
+    private lateinit var chosen: LinearLayout
+    private lateinit var strip: CheckBox
+    private lateinit var folder: EditText
+    private lateinit var editor: LinearLayout
+    private lateinit var path: EditText
+    private lateinit var content: EditText
+    private lateinit var message: EditText
+    private lateinit var write: Button
     private var picked = listOf<Uri>()
     private var zip: Uri? = null
-    private lateinit var chosen: LinearLayout
-
-    private fun showChosen() {
-        chosen.removeAllViews()
-        fun row(label: String, remove: (() -> Unit)?) {
-            val line = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            line.addView(TextView(this).apply {
-                text = label; textSize = 14f
-                setTextColor(if (remove == null) color("#77777F", "#777F88") else color("#F2F2F2", "#111111"))
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            if (remove != null) line.addView(TextView(this).apply {
-                text = "\u2715"; textSize = 20f; contentDescription = "Remove $label"
-                setTextColor(color("#FF7B72", "#CF222E")); setPadding(dp(14), dp(8), dp(8), dp(8))
-                setOnClickListener { remove(); showChosen() }
-            })
-            chosen.addView(line, gap(6))
-        }
-        fun safeName(uri: Uri) = runCatching { nameOf(uri) }.getOrDefault("file")
-        zip?.let { row("\uD83D\uDCE6 " + safeName(it)) { zip = null } }
-        for (uri in picked) row("\uD83D\uDCC4 " + safeName(uri)) { picked = picked - uri }
-        if (zip == null && picked.isEmpty()) row("No files chosen", null)
-    }
-    private lateinit var box: LinearLayout
-    private lateinit var status: TextView
-    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
-
-    private var dark = true
-    private var nextId = 1000
-    private lateinit var page: LinearLayout
-    private lateinit var pages: List<LinearLayout>
-    private lateinit var drawer: LinearLayout
-    private var current = 0
-    private var exportTo: (Uri) -> Unit = {}
-    private var closeMenuOrGoHome: () -> Boolean = { false }
-
-    private fun color(night: String, day: String) = Color.parseColor(if (dark) night else day)
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
-    private fun shape(fill: Int, line: Int = fill) = GradientDrawable().apply {
-        setColor(fill); cornerRadius = dp(12).toFloat(); setStroke(dp(1), line)
-    }
-    private fun gap(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
-
-    private fun section(title: String) {
-        box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(14), dp(14), dp(14), dp(14))
-            background = shape(color("#0E0E10", "#FFFFFF"), color("#242428", "#E1E4E8"))
-        }
-        box.addView(TextView(this).apply {
-            text = title; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
-            setTextColor(color("#FFFFFF", "#111111"))
-        })
-        page.addView(box, gap(14))
-    }
-
-    private fun field(hint: String, saveAs: String? = null, lines: Int = 1) = EditText(this).also { e ->
-        e.id = nextId++  // ids let Android keep typed text when the theme changes
-        e.hint = hint
-        e.textSize = 15f
-        e.setTextColor(color("#F2F2F2", "#111111"))
-        e.setHintTextColor(color("#77777F", "#777F88"))
-        e.background = shape(color("#18181B", "#F6F8FA"), color("#2C2C31", "#D0D7DE"))
-        e.setPadding(dp(12), dp(12), dp(12), dp(12))
-        if (lines == 1) e.setSingleLine() else { e.minLines = lines; e.gravity = Gravity.TOP }
-        saveAs?.let { key ->
-            e.setText(prefs.getString(key, ""))
-            if (key != "repo") e.addTextChangedListener(object : android.text.TextWatcher {
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: android.text.Editable?) =
-                    prefs.edit().putString(key, s.toString()).apply()
-            })
-        }
-        box.addView(e, gap())
-    }
-
-    private fun button(label: String, primary: Boolean = false, action: () -> Unit): Button = Button(this).also {
-        it.text = label
-        it.isAllCaps = false
-        it.stateListAnimator = null
-        it.setTextColor(if (primary) Color.WHITE else color("#F2F2F2", "#111111"))
-        it.background = if (primary) shape(Color.parseColor("#2F6FEB")) else shape(color("#1F1F23", "#EEF1F4"))
-        it.setOnClickListener { action() }
-        box.addView(it, gap())
-    }
 
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
-        dark = prefs.getBoolean("dark", true)
-        setTheme(if (dark) android.R.style.Theme_DeviceDefault_NoActionBar
-            else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
+        val dark = prefs.getBoolean("dark", true)
+        setTheme(if (dark) android.R.style.Theme_Material_NoActionBar
+            else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(state)
         System.setProperty("user.home", filesDir.path)
-        val bg = color("#000000", "#F2F4F7")
-        window.statusBarColor = bg
-        window.navigationBarColor = bg
+        ui = Ui(this, dark)
+        window.statusBarColor = ui.canvas
+        window.navigationBarColor = ui.surface
         window.decorView.systemUiVisibility = if (dark) 0 else
             View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
-        picked = state?.getStringArray("picked")?.map { Uri.parse(it) } ?: listOf()
-        zip = state?.getString("zip")?.let { Uri.parse(it) }
-
-        val names = listOf("Commit", "Settings", "App update", "Pull & compare", "Repo setup")
-        pages = names.map { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(20)) } }
-        val ink = color("#FFFFFF", "#111111")
-        fun label(value: String, size: Float) = TextView(this).apply {
-            text = value; textSize = size; setTextColor(ink); setPadding(dp(16), dp(12), dp(16), dp(12))
+        selected = prefs.getString("repo", "").orEmpty().trim().removeSuffix(".git")
+        picked = state?.getStringArray("picked")?.map { Uri.parse(it) }.orEmpty()
+        zip = state?.getString("zip")?.let(Uri::parse)
+        pages = Page.entries.associateWith { ui.column() }
+        makeShell()
+        buildCommit(state?.getBoolean("writing") == true)
+        buildSync()
+        buildRepos()
+        buildSettings()
+        buildUpdate()
+        showPage(Page.entries.getOrNull(state?.getInt("page") ?: 0) ?: Page.COMMIT)
+        state?.getString("status")?.takeUnless { it == "Ready" }?.let {
+            notifyUser(it, state.getBoolean("failed"))
         }
-        val heading = label("", 20f).apply { typeface = Typeface.DEFAULT_BOLD }
-        drawer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; isClickable = true; visibility = View.GONE
-            setBackgroundColor(color("#0E0E10", "#FFFFFF")); setPadding(0, dp(16), 0, 0)
-        }
-        val scrim = View(this).apply { setBackgroundColor(0x99000000.toInt()); visibility = View.GONE }
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val scroller = ScrollView(this).apply { addView(body) }
-        fun open(show: Boolean) {
-            drawer.visibility = if (show) View.VISIBLE else View.GONE
-            scrim.visibility = drawer.visibility
-        }
-        fun show(i: Int) {
-            current = i
-            pages.forEachIndexed { n, p -> p.visibility = if (n == i) View.VISIBLE else View.GONE }
-            heading.text = names[i]
-            scroller.scrollTo(0, 0)
-            open(false)
-        }
-        closeMenuOrGoHome = {
-            when {
-                drawer.visibility == View.VISIBLE -> { open(false); true }
-                current != 0 -> { show(0); true }
-                else -> false
-            }
-        }
-        scrim.setOnClickListener { open(false) }
-        drawer.addView(label("RepoPush", 22f).apply { typeface = Typeface.DEFAULT_BOLD })
-        for (i in listOf(0, 4, 3, 1, 2)) drawer.addView(label(names[i], 17f).apply { setOnClickListener { show(i) } })
-        drawer.addView(label("How to use", 17f).apply { setOnClickListener { open(false); showGuide() } })
-        val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        bar.addView(label("\u2630", 24f).apply { contentDescription = "Menu"; setOnClickListener { open(true) } })
-        bar.addView(heading)
-        pages.forEach { body.addView(it) }
-        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
-        screen.addView(bar)
-        screen.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(FrameLayout(this).apply {
-            addView(screen); addView(scrim); addView(drawer, FrameLayout.LayoutParams(dp(250), -1))
-        })
-        show(state?.getInt("page") ?: 0)
-        page = pages[0]
         if (state == null && !prefs.getBoolean("guided", false)) showGuide()
+    }
 
-        section("Repository")
-        val repoName = field("Repository (owner/name)", "repo")
-        fun typed() = repoName.text.toString().trim().removeSuffix(".git")
-        fun saved() = (prefs.getStringSet("repos", null) ?: setOfNotNull(prefs.getString("repo", null))).toSet()
-        fun save(n: String) {
-            require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the repository as owner/name" }
-            prefs.edit().putStringSet("repos", saved() + n).putString("repo", n).apply()
+    private fun makeShell() = with(ui) {
+        val screen = column().apply {
+            setBackgroundColor(canvas)
+            isFocusableInTouchMode = true
         }
-        repoName.visibility = View.GONE
-        lateinit var repoButton: Button
-        fun showRepo() { repoButton.text = "Repository: " + typed().ifEmpty { "choose" } }
-        repoButton = button("") {
-            val list = saved().sorted()
-            if (list.isEmpty()) show(4)
-            else android.app.AlertDialog.Builder(this).setTitle("Choose repository")
-                .setItems(list.toTypedArray()) { _, i ->
-                    prefs.edit().putString("repo", list[i]).apply()
-                    repoName.setText(list[i])
-                }.show()
+        bar = row()
+        bar.addView(icon(Icon.BRANCH, onAccent, 22).apply {
+            background = shape(accent, radius = 10)
+        }, LinearLayout.LayoutParams(dp(34), dp(34)))
+        bar.addView(label("RepoPush", 21, ink, brand).apply { letterSpacing = -0.045f }, weight(10))
+        bar.addView(iconButton(Icon.HELP, "How to use", muted) { showGuide() })
+        author = button("", green) { editAuthor() }.apply {
+            contentDescription = "Set commit author"
+            background = interactive(tint, radius = 28)
+            minimumWidth = dp(48)
         }
-        showRepo()
-        var lastRepo = typed()
-        repoName.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) {
-                showRepo()
-                if (typed() != lastRepo) {
-                    lastRepo = typed()
-                    picked = emptyList()
-                    zip = null
-                    if (::chosen.isInitialized) showChosen()
+        showAuthor()
+        bar.addView(author, gap(width = -2).apply { marginStart = dp(8) })
+        screen.addView(bar, gap())
+        val body = column()
+        pages.values.forEach { body.addView(it, gap()) }
+        scroller = ScrollView(this@MainActivity).apply {
+            addView(body)
+            isVerticalScrollBarEnabled = false
+        }
+        screen.addView(scroller, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        notice = row().apply {
+            setPadding(dp(12), 0, 0, 0)
+            visibility = View.GONE
+        }
+        noticeIcon = icon(Icon.CHECK, green, 18)
+        spinner = ProgressBar(this@MainActivity).apply { indeterminateTintList = ColorStateList.valueOf(green) }
+        notice.addView(spinner, LinearLayout.LayoutParams(dp(20), dp(20)))
+        notice.addView(noticeIcon)
+        status = label("", 14).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            setTextIsSelectable(true)
+            setPadding(0, dp(10), 0, dp(10))
+            movementMethod = android.text.method.ScrollingMovementMethod()
+        }
+        notice.addView(status, weight(10))
+        dismissNotice = iconButton(Icon.CLOSE, "Dismiss status", muted) {
+            notice.visibility = View.GONE
+        }
+        notice.addView(dismissNotice)
+        screen.addView(notice, gap())
+        nav = row().apply { setBackgroundColor(surface) }
+        for (page in listOf(Page.COMMIT, Page.SYNC, Page.REPOS, Page.SETTINGS)) {
+            val tab = button(page.title) { showPage(page) }.apply {
+                tag = page
+                contentDescription = page.title
+                textSize = 13f
+                setPadding(0, dp(5), 0, dp(5))
+                setLineSpacing(dp(4).toFloat(), 1f)
+            }
+            nav.addView(tab, weight(if (nav.childCount == 0) 0 else 8, -1))
+        }
+        screen.addView(View(this@MainActivity).apply { setBackgroundColor(line) }, gap().apply { height = dp(1) })
+        screen.addView(nav, gap())
+        setContentView(screen)
+        resize(resources.configuration)
+    }
+
+    override fun onConfigurationChanged(config: Configuration) {
+        super.onConfigurationChanged(config)
+        resize(config)
+    }
+
+    private fun resize(config: Configuration) = with(ui) {
+        val gutter = maxOf(16, (config.screenWidthDp - 620) / 2)
+        pages.values.forEach { it.setPadding(dp(gutter), dp(8), dp(gutter), dp(24)) }
+        bar.setPadding(dp(gutter), dp(6), dp(gutter), dp(6))
+        nav.setPadding(dp(gutter - 4), dp(6), dp(gutter - 4), dp(6))
+        notice.setPadding(dp(gutter), 0, dp(gutter - 8), 0)
+        status.maxLines = if (config.screenHeightDp < 460 || config.fontScale > 1.4f) 2 else 4
+        updateNav()
+    }
+
+    private fun updateNav() = with(ui) {
+        val config = resources.configuration
+        val compact = config.screenHeightDp < 460 && config.screenWidthDp >= 500
+        val available = (dp(config.screenWidthDp) - nav.paddingLeft - nav.paddingRight -
+            dp(8) * (nav.childCount - 1)) / nav.childCount
+        // Keep labels on one line even at large system font scales.
+        val sample = nav.getChildAt(0) as Button
+        sample.textSize = 13f
+        val widest = sample.paint.measureText(Page.SETTINGS.title)
+        val room = available - dp(if (compact) 36 else 8)
+        val size = sample.textSize * minOf(1f, room.coerceAtLeast(dp(40)) / widest)
+        for (i in 0 until nav.childCount) {
+            val tab = nav.getChildAt(i) as Button
+            val page = tab.tag as Page
+            val active = current == page || (current == Page.UPDATE && page == Page.SETTINGS)
+            val color = if (active) green else muted
+            tab.isSelected = active
+            tab.setTextSize(TypedValue.COMPLEX_UNIT_PX, size)
+            tab.setTextColor(color)
+            tab.background = interactive(if (active) tint else Color.TRANSPARENT, radius = 14)
+            tab.minimumHeight = dp(if (compact) 48 else 56)
+            tab.text = if (compact) withIcon(page.icon, page.title, color)
+                else stackedIcon(page.icon, page.title, color)
+        }
+    }
+
+    private fun showPage(page: Page) {
+        currentFocus?.let {
+            getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0)
+            it.clearFocus()
+        }
+        current = page
+        pages.forEach { (key, view) -> view.visibility = if (page == key) View.VISIBLE else View.GONE }
+        scroller.scrollTo(0, 0)
+        updateNav()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        when (current) {
+            Page.UPDATE -> showPage(Page.SETTINGS)
+            Page.COMMIT -> super.onBackPressed()
+            else -> showPage(Page.COMMIT)
+        }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putStringArray("picked", picked.map { it.toString() }.toTypedArray())
+        out.putString("zip", zip?.toString())
+        out.putBoolean("writing", editor.visibility == View.VISIBLE)
+        out.putInt("page", current.ordinal)
+        if (notice.visibility == View.VISIBLE && !busy) {
+            out.putString("status", status.text.toString())
+            out.putBoolean("failed", failed)
+        }
+    }
+
+    private fun notifyUser(value: String, error: Boolean = false) = with(ui) {
+        failed = error
+        notice.background = shape(raised, radius = 0)
+        status.setTextColor(if (error) danger else ink)
+        status.text = value
+        status.scrollTo(0, 0)
+        noticeIcon.text = if (error) Icon.ALERT.glyph else Icon.CHECK.glyph
+        noticeIcon.setTextColor(if (error) danger else green)
+        noticeIcon.visibility = if (busy) View.GONE else View.VISIBLE
+        spinner.visibility = if (busy) View.VISIBLE else View.GONE
+        dismissNotice.visibility = if (busy) View.INVISIBLE else View.VISIBLE
+        notice.visibility = View.VISIBLE
+    }
+
+    private fun setWorking(working: Boolean) {
+        busy = working
+        fun setEnabled(view: View) {
+            if (view is ViewGroup) {
+                for (index in 0 until view.childCount) setEnabled(view.getChildAt(index))
+            } else if (view is Button || view is EditText) {
+                view.isEnabled = !working
+                view.alpha = if (working) 0.55f else 1f
+            }
+        }
+        pages.values.forEach(::setEnabled)
+        setEnabled(author)
+    }
+
+    private fun postResult(update: () -> Unit) {
+        runOnUiThread {
+            if (!isFinishing && !isDestroyed) update()
+        }
+    }
+
+    private fun perform(progress: String, job: () -> String) {
+        if (busy) return
+        setWorking(true)
+        notifyUser(progress)
+        thread {
+            val result = runCatching(job)
+            postResult {
+                setWorking(false)
+                result.fold({ notifyUser(it) }, { error ->
+                    val detail = generateSequence(error) { it.cause }.mapNotNull { it.message }
+                        .distinct().joinToString("\n").ifBlank { error.javaClass.simpleName }
+                    notifyUser("Failed: $detail", true)
+                })
+            }
+        }
+    }
+
+    private fun hasTarget(): Boolean {
+        if (selected.isNotEmpty()) return true
+        showPage(Page.REPOS)
+        notifyUser("Add or choose a repository first.", true)
+        return false
+    }
+
+    private fun onRepo(progress: String, job: (Repo, String?) -> String) {
+        if (!hasTarget()) return
+        // Capture both before starting the worker, so Git never reads a live View.
+        val repo = Repo(filesDir, selected)
+        val target = branch
+        perform(progress) { job(repo, target) }
+    }
+
+    private fun saved(): Set<String> =
+        (prefs.getStringSet("repos", null) ?: setOfNotNull(prefs.getString("repo", null)))
+            .filter { it.isNotEmpty() }.toSet()
+
+    private fun select(name: String) {
+        prefs.edit().putString("repo", name).apply()
+        if (selected != name) {
+            selected = name
+            picked = emptyList()
+            zip = null
+            path.text.clear()
+            content.text.clear()
+            showChosen()
+            output.text = ""
+        }
+        refreshTargets()
+        refreshRepos()
+    }
+
+    private fun refreshTargets() {
+        for (key in listOf(Page.COMMIT, Page.SYNC)) {
+            val page = pages.getValue(key)
+            page.removeViewAt(0)
+            page.addView(repositoryPanel(), 0, ui.gap())
+        }
+    }
+
+    private fun repositoryPanel() = with(ui) {
+        val panel = FrameLayout(this@MainActivity).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(color("#162739", "#E6EFFD"), color("#13383C", "#DCF6ED"))).apply {
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), color("#2B4A5A", "#BAD9DC"))
+            }
+            clipToOutline = true
+        }
+        val graphWidth = if (resources.configuration.fontScale > 1.3f) 68 else 110
+        panel.addView(BranchArt(this), FrameLayout.LayoutParams(dp(graphWidth), -1, Gravity.END))
+        val info = column().apply { setPadding(dp(16), dp(14), dp(graphWidth), dp(12)) }
+        info.addView(label("REPOSITORY", 12, muted, strong).apply { letterSpacing = 0.12f })
+        val empty = selected.isEmpty()
+        val title = when {
+            !empty -> selected
+            saved().isEmpty() -> "Add repository"
+            else -> "Choose repository"
+        }
+        val toggle = button(title) { chooseRepository() }.apply {
+            contentDescription = if (empty) title else "Repository: $selected. Choose repository"
+            textSize = 20f
+            text = trailingIcon(title, if (empty) Icon.RIGHT else Icon.DOWN, ink)
+            gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        info.addView(toggle, gap(width = -2))
+        if (empty) {
+            info.addView(label("Connect with a GitHub deploy key", 14, muted), gap(4))
+        } else {
+            val name = branch ?: "Default branch"
+            val switch = button(name, green) { chooseBranch() }.apply {
+                contentDescription = "Branch: $name. Switch branch"
+                text = branchLabel(name)
+                typeface = mono
+                textSize = 13f
+                background = android.graphics.drawable.InsetDrawable(
+                    interactive(color("#1D4146", "#CEEBE4"), radius = 24), 0, dp(6), 0, dp(6))
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+            }
+            info.addView(switch, gap(width = -2))
+        }
+        panel.addView(info)
+        panel
+    }
+
+    private fun chooseRepository() = with(ui) {
+        val names = saved().sorted()
+        if (names.isEmpty()) showPage(Page.REPOS)
+        else dialog("Choose repository").setItems(names.toTypedArray()) { _, index ->
+            select(names[index])
+        }.setNeutralButton("Repo setup") { _, _ -> showPage(Page.REPOS) }
+            .setNegativeButton("Cancel", null).present()
+    }
+
+    private fun chooseBranch() {
+        onRepo("Loading branches…") { repo, _ ->
+            val names = repo.branches()
+            check(names.isNotEmpty()) { "No branches yet. Make the first commit." }
+            postResult {
+                with(ui) {
+                    dialog("Switch branch").setItems(names.toTypedArray()) { _, index ->
+                        prefs.edit().putString("branch:" + repo.name, names[index]).apply()
+                        refreshTargets()
+                        output.text = ""
+                        notifyUser("Switched to " + names[index])
+                    }.setNegativeButton("Cancel", null).present()
                 }
             }
+            "Found " + names.size + " branch(es)."
+        }
+    }
+
+    private fun buildCommit(writing: Boolean) = with(ui) {
+        val page = pages.getValue(Page.COMMIT)
+        page.addView(repositoryPanel(), gap())
+        val changes = row()
+        changes.addView(heading("Changes"), weight())
+        changes.addView(button("Preview", green) { submit(preview = true) }.apply {
+            text = withIcon(Icon.PREVIEW, "Preview", green, 18)
+            contentDescription = "Preview changes"
         })
-        val repoCard = box
-        page = pages[1]
-        section("Appearance")
-        box.addView(Switch(this).apply {
-            text = "Dark mode"; textSize = 15f; isChecked = dark
-            setTextColor(color("#F2F2F2", "#111111"))
-            setOnCheckedChangeListener { view, on ->
-                if (busy) { if (on != dark) view.isChecked = dark }
-                else if (on != dark) { prefs.edit().putBoolean("dark", on).apply(); recreate() }
-            }
-        }, gap())
-        box = repoCard
-        page = pages[0]
-        fun repo(): Repo {
-            val n = repoName.text.toString().trim().removeSuffix(".git")
-            save(n)
-            return Repo(filesDir, n)
-        }
-
-        lateinit var branchButton: Button
-        fun branchKey() = "branch:" + repoName.text.toString().trim().removeSuffix(".git")
-        fun showBranch() { branchButton.text = "Branch: " + (prefs.getString(branchKey(), null) ?: "default") }
-        branchButton = button("") {
-            run {
-                val r = repo()
-                val list = r.branches()
-                check(list.isNotEmpty()) { "No branches yet. Make the first commit." }
-                runOnUiThread {
-                    android.app.AlertDialog.Builder(this).setTitle("Switch branch")
-                        .setItems(list.toTypedArray()) { _, i ->
-                            prefs.edit().putString("branch:" + r.name, list[i]).apply()
-                            showBranch()
-                            status.text = "Switched to " + list[i]
-                        }.show()
-                }
-                "Found ${list.size} branch(es)."
-            }
-        }
-        showBranch()
-        repoName.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) = showBranch()
-        })
-
-        section("Local repo")
-        button("Clone") {
-            val branch = prefs.getString(branchKey(), null)
-            run { repo().cloneLocal(branch) }
-        }
-        button("Fetch") {
-            val branch = prefs.getString(branchKey(), null)
-            run { repo().fetch(branch) }
-        }
-        button("View files") {
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                val r = repo()
-                r.cloneLocal(branch)
-                val files = r.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }
-                    .map { it.relativeTo(r.work).invariantSeparatorsPath }.sorted().toList()
-                check(files.isNotEmpty()) { "The local repository is empty." }
-                runOnUiThread {
-                    android.app.AlertDialog.Builder(this).setTitle("Local files")
-                        .setItems(files.toTypedArray()) { _, i -> showFile(File(r.work, files[i]), files[i]) }
-                        .setNegativeButton("Close", null).show()
-                }
-                "${files.size} local file(s)"
-            }
-        }
-        section("Files")
-        val folder = field("Folder in repo (blank = root)")
-        button("Choose files") {
+        page.addView(changes, gap(12))
+        val files = tile("Files", Icon.FILES, blue) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1)
-        }
-        button("Choose zip (keeps hidden files)") {
+        }.apply { contentDescription = "Choose files" }
+        val archive = tile("ZIP", Icon.ARCHIVE, violet) {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE), 2)
+        }.apply { contentDescription = "Choose ZIP, keeps hidden files" }
+        write = tile("Write", Icon.WRITE, gold) {
+            showEditor(editor.visibility != View.VISIBLE)
+            showChosen()
         }
-        chosen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(chosen, gap(6))
+        page.addView(group(files, archive, write), gap(4))
+
+        val destination = row().apply {
+            background = shape(surface, line, 12)
+            setPadding(dp(14), 0, dp(4), 0)
+        }
+        val folderHint = if (resources.configuration.fontScale > 1.3f) "Root" else "Repository root"
+        folder = input(folderHint, code = true).apply {
+            id = 1001
+            background = interactive()
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(10), dp(10), dp(10))
+        }
+        destination.addView(label(withIcon(Icon.FOLDER, "Folder", muted), 15, ink, strong).apply {
+            labelFor = folder.id
+        })
+        destination.addView(folder, weight(8))
+        page.addView(destination, gap(12))
+        chosen = column()
+        page.addView(chosen, gap())
+        strip = CheckBox(this@MainActivity).apply {
+            id = 1002
+            text = "Remove the ZIP’s top folder"
+            typeface = regular
+            textSize = 15f
+            setTextColor(ink)
+            buttonTintList = ColorStateList.valueOf(green)
+            isChecked = true
+            minimumHeight = dp(48)
+        }
+        page.addView(strip, gap())
+        editor = column()
+        path = input("notes/today.md", code = true).apply { id = 1003 }
+        content = input("Enter file content", lines = 6, code = true).apply { id = 1004 }
+        formField(editor, "File path from repository root", path)
+        formField(editor, "Content replaces the whole file", content)
+        page.addView(editor, gap())
+        showEditor(writing)
         showChosen()
-        val strip = CheckBox(this).apply { id = nextId++; setTextColor(color("#F2F2F2", "#111111")); text = "Remove the zip's top folder"; isChecked = true }
-        box.addView(strip)
-        val path = field("Or write a file: path, e.g. notes/today.md")
-        val content = field("File content (replaces the whole file)", lines = 6)
-        section("Commit")
-        button("Set commit author") {
-            fun input(hint: String, key: String) = EditText(this).apply {
-                this.hint = hint; setSingleLine(); setText(prefs.getString(key, ""))
-            }
-            val name = input("Your name", "author")
-            val mail = input("Your email", "email")
-            val form = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(name); addView(mail)
-            }
-            android.app.AlertDialog.Builder(this).setTitle("Commit author").setView(form)
-                .setPositiveButton("Save") { _, _ ->
-                    prefs.edit().putString("author", name.text.toString().trim())
-                        .putString("email", mail.text.toString().trim()).apply()
-                }
-                .setNegativeButton("Cancel", null).show()
+
+        message = input("Update from phone", lines = 2).apply { id = 1005 }
+        page.addView(heading("Commit message").apply { labelFor = message.id }, gap(24))
+        page.addView(message, gap(12))
+        page.addView(action("Commit & push", Icon.UP, primary = true) { submit(push = true) }, gap(20))
+        page.addView(action("Commit to local", Icon.COMMIT) { submit() }, gap(10))
+    }
+
+    private fun showEditor(visible: Boolean) = with(ui) {
+        editor.visibility = if (visible) View.VISIBLE else View.GONE
+        write.isSelected = visible
+        write.contentDescription = if (visible) "Hide file editor" else "Write a file"
+        write.background = if (visible) interactive(raised, gold, 14) else interactive(surface, line, 14)
+    }
+
+    override fun onRestoreInstanceState(state: Bundle) {
+        super.onRestoreInstanceState(state)
+        showChosen()
+    }
+
+    private fun showChosen(): Unit = with(ui) {
+        chosen.removeAllViews()
+        fun entry(symbol: Icon, name: String, tint: Int, remove: () -> Unit) {
+            val line = row()
+            line.addView(icon(symbol, tint, 18))
+            line.addView(label(name, 14, ink, mono), weight(10))
+            line.addView(iconButton(Icon.CLOSE, "Remove $name", muted) {
+                remove()
+                showChosen()
+            })
+            chosen.addView(line, gap(4))
         }
-        val message = field("Commit message")
-        button("Preview changes") {
-            val files = picked
-            val archive = zip
-            val stripTop = strip.isChecked
-            val dir = folder.text.toString().trim().trim('/')
-            val p = path.text.toString().trim()
-            val text = content.text.toString()
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
-                val result = repo().preview(branch) { root ->
-                    archive?.let { unzip(it, root, dir, stripTop) }
-                    for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
-                        .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
-                    if (p.isNotEmpty()) target(root, p).writeText(text)
+        fun displayName(uri: Uri) = runCatching { nameOf(uri) }.getOrDefault("file")
+        zip?.let { entry(Icon.ARCHIVE, displayName(it), violet) { zip = null } }
+        strip.visibility = if (zip == null) View.GONE else View.VISIBLE
+        for (uri in picked) entry(Icon.FILE, displayName(uri), blue) { picked = picked - uri }
+        if (editor.visibility == View.GONE && path.text.isNotBlank()) {
+            entry(Icon.WRITE, path.text.toString(), gold) { path.text.clear() }
+        }
+    }
+
+    private fun submit(preview: Boolean = false, push: Boolean = false) {
+        val files = picked
+        val archive = zip
+        val stripTop = strip.isChecked
+        val dir = folder.text.toString().trim().trim('/')
+        val filePath = path.text.toString().trim()
+        val body = content.text.toString()
+        if (files.isEmpty() && archive == null && filePath.isEmpty()) {
+            notifyUser("Choose files, a ZIP or a file path.", true)
+            if (editor.visibility == View.VISIBLE) {
+                path.error = "Enter a file path"
+                path.requestFocus()
+            }
+            return
+        }
+        val msg = message.text.toString().ifBlank { "Update from phone" }
+        val who = prefs.getString("author", "").orEmpty().ifBlank { "RepoPush" }
+        val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
+        fun applyChanges(root: File) {
+            archive?.let { unzip(it, root, dir, stripTop) }
+            for (uri in files) {
+                val name = listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/")
+                target(root, name).outputStream().use { out ->
+                    contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
                 }
-                runOnUiThread { showPreview(result) }
+            }
+            if (filePath.isNotEmpty()) target(root, filePath).writeText(body)
+        }
+        val progress = when {
+            preview -> "Preparing preview…"
+            push -> "Committing and pushing…"
+            else -> "Committing locally…"
+        }
+        onRepo(progress) { repo, branch ->
+            if (preview) {
+                val result = repo.preview(branch, ::applyChanges)
+                postResult { showPreview(result) }
                 "Preview ready. Nothing was pushed."
-            }
-        }
-        fun doCommit(push: Boolean) {
-            val files = picked
-            val archive = zip
-            val stripTop = strip.isChecked
-            val dir = folder.text.toString().trim().trim('/')
-            val p = path.text.toString().trim()
-            val text = content.text.toString()
-            val msg = message.text.toString().ifBlank { "Update from phone" }
-            val who = prefs.getString("author", "")!!.ifBlank { "RepoPush" }
-            val mail = prefs.getString("email", "")!!.ifBlank { "repopush@localhost" }
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
-                val result = repo().commitAndPush(msg, who, mail, branch, push) { root ->
-                    archive?.let { unzip(it, root, dir, stripTop) }
-                    for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
-                        .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
-                    if (p.isNotEmpty()) target(root, p).writeText(text)
+            } else {
+                val result = repo.commitAndPush(msg, who, mail, branch, push, ::applyChanges)
+                postResult {
+                    picked = emptyList()
+                    zip = null
+                    path.text.clear()
+                    content.text.clear()
+                    showChosen()
                 }
-                runOnUiThread { picked = emptyList(); zip = null; showChosen() }
                 result
             }
         }
-        fun onRepo(job: (Repo, String?) -> String) {
-            val branch = prefs.getString(branchKey(), null)
-            run { job(repo(), branch) }
+    }
+
+    private fun showAuthor() = with(ui) {
+        val name = prefs.getString("author", "").orEmpty().trim()
+        if (name.isEmpty()) {
+            author.typeface = icons
+            author.text = Icon.USER.glyph
+            author.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21f)
+            author.contentDescription = "Set commit author"
+        } else {
+            author.typeface = strong
+            author.textSize = 15f
+            author.text = name.split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.uppercase()
+            author.contentDescription = "Commit author: $name. Edit"
         }
-        button("Commit to local") { doCommit(false) }
-        button("Compare with GitHub") {
-            onRepo { r, b ->
-                val result = r.pending(b)
-                runOnUiThread { showPreview(result) }
+    }
+
+    private fun editAuthor() = with(ui) {
+        val name = input("Your name").apply { setText(prefs.getString("author", "")) }
+        val mail = input("you@example.com").apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setText(prefs.getString("email", ""))
+        }
+        val form = column()
+        formField(form, "Name", name, 0)
+        formField(form, "Email", mail)
+        dialog("Commit author").setView(scrolling(form)).setPositiveButton("Save") { _, _ ->
+            prefs.edit().putString("author", name.text.toString().trim())
+                .putString("email", mail.text.toString().trim()).apply()
+            showAuthor()
+            notifyUser("Commit author saved.")
+        }.setNegativeButton("Cancel", null).present()
+    }
+
+    private fun buildSync() = with(ui) {
+        val page = pages.getValue(Page.SYNC)
+        page.addView(repositoryPanel(), gap())
+        page.addView(heading("Local repository"), gap(20))
+        page.addView(group(
+            tile("Clone", Icon.CLONE, blue) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } },
+            tile("Fetch", Icon.FETCH, violet) { onRepo("Fetching…") { r, b -> r.fetch(b) } },
+            tile("View files", Icon.OPEN, gold) { browseFiles() }
+        ), gap(12))
+        page.addView(link("Compare with GitHub", Icon.COMPARE) {
+            onRepo("Comparing with GitHub…") { repo, branch ->
+                val result = repo.pending(branch)
+                postResult { showPreview(result) }
                 "Compare ready."
             }
-        }
-        button("Push", true) { onRepo { r, b -> r.push(b) } }
-        button("Commit & push") { doCommit(true) }
-        button("Discard local commits") {
-            android.app.AlertDialog.Builder(this).setTitle("Discard local commits?")
-                .setMessage("Unpushed commits on this branch will be lost.")
-                .setPositiveButton("Discard") { _, _ -> onRepo { r, b -> r.discard(b) } }
-                .setNegativeButton("Cancel", null).show()
-        }
-        page = pages[2]
-        section("App update")
-        box.addView(TextView(this).apply {
-            text = "Installed version " + packageManager.getPackageInfo(packageName, 0).versionName
-            setTextColor(color("#C9C9D1", "#333333"))
-        }, gap())
-        val source = field("App update repo (owner/name)", "update")
-        button("Update app") {
-            val n = source.text.toString().trim()
-            run {
-                require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the app's repo as owner/name" }
-                prefs.edit().putString("update", n).apply()
-                @Suppress("DEPRECATION")
-                val installed = packageManager.getPackageInfo(packageName, 0).versionCode
-                val apk = Repo(filesDir, n).fetchUpdate(File(cacheDir, "update"), installed)
-                if (apk == null) "Already up to date." else { install(apk); "Confirm the update when asked." }
-            }
-        }
-        page = pages[3]
-        section("Pull & compare")
-        box.addView(TextView(this).apply {
-            text = "Uses the repository and branch chosen on the Commit page."
-            setTextColor(color("#C9C9D1", "#333333"))
-        }, gap())
-        val output = TextView(this).apply {
-            id = nextId++; freezesText = true; textSize = 13f; typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true); setTextColor(color("#F2F2F2", "#111111"))
-        }
-        button("Pull", true) {
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                val text = repo().pull(branch)
-                runOnUiThread { output.text = text }
+        }, gap(12))
+        page.addView(action("Push local commits", Icon.PUSH, primary = true) {
+            onRepo("Pushing local commits…") { r, b -> r.push(b) }
+        }, gap(8))
+        page.addView(heading("Pull & compare"), gap(24))
+        page.addView(link("Pull", Icon.PULL) {
+            onRepo("Pulling from GitHub…") { repo, branch ->
+                val result = repo.pull(branch)
+                postResult { output.text = result }
                 "Pull finished."
             }
-        }
-        button("Compare with branch") {
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                val r = repo()
-                val list = r.branches()
-                check(list.isNotEmpty()) { "No branches yet." }
-                runOnUiThread {
-                    android.app.AlertDialog.Builder(this).setTitle("Compare with")
-                        .setItems(list.toTypedArray()) { _, i ->
-                            run {
-                                val text = r.compare(branch, list[i])
-                                runOnUiThread { output.text = text }
-                                "Compare finished."
-                            }
-                        }.show()
-                }
-                "Choose a branch."
-            }
-        }
-        button("Save copy as zip") {
-            val name = repoName.text.toString().trim().substringAfterLast('/').ifEmpty { "repo" }
+        }, gap(12))
+        page.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
+        page.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
+            if (!hasTarget()) return@link
+            val name = selected.substringAfterLast('/').ifEmpty { "repo" }
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "$name.zip"), 3)
+        }, gap(8))
+        output = label("", 13, ink, mono).apply {
+            id = 1007
+            freezesText = true
+            setTextIsSelectable(true)
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                }
+            })
+            visibility = View.GONE
         }
-        box.addView(output, gap())
-        exportTo = { uri ->
-            val branch = prefs.getString(branchKey(), null)
-            run {
-                val r = repo()
-                r.pull(branch)
-                ZipOutputStream(contentResolver.openOutputStream(uri, "wt")!!.buffered()).use { out ->
-                    r.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }.forEach { f ->
-                        out.putNextEntry(ZipEntry(f.relativeTo(r.work).invariantSeparatorsPath))
-                        f.inputStream().use { it.copyTo(out) }
-                        out.closeEntry()
+        page.addView(output, gap(16))
+        page.addView(link("Discard local commits", Icon.DELETE, danger) {
+            dialog("Discard local commits?")
+                .setMessage("Unpushed commits on this branch will be lost.")
+                .setPositiveButton("Discard") { _, _ ->
+                    onRepo("Discarding local commits…") { r, b -> r.discard(b) }
+                }.setNegativeButton("Cancel", null).present(destructive = true)
+        }, gap(20))
+    }
+
+    private fun browseFiles() {
+        onRepo("Opening local files…") { repo, branch ->
+            repo.cloneLocal(branch)
+            val files = repo.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }
+                .map { it.relativeTo(repo.work).invariantSeparatorsPath }.sorted().toList()
+            check(files.isNotEmpty()) { "The local repository is empty." }
+            postResult {
+                with(ui) {
+                    dialog("Local files").setItems(files.toTypedArray()) { _, index ->
+                        showFile(File(repo.work, files[index]), files[index])
+                    }.setNegativeButton("Close", null).present()
+                }
+            }
+            "${files.size} local file(s)"
+        }
+    }
+
+    private fun compareBranch() {
+        onRepo("Loading branches…") { repo, branch ->
+            val names = repo.branches()
+            check(names.isNotEmpty()) { "No branches yet." }
+            postResult {
+                with(ui) {
+                    dialog("Compare with").setItems(names.toTypedArray()) { _, index ->
+                        perform("Comparing branches…") {
+                            val comparison = repo.compare(branch, names[index])
+                            postResult { output.text = comparison }
+                            "Compare finished."
+                        }
+                    }.setNegativeButton("Cancel", null).present()
+                }
+            }
+            "Choose a branch."
+        }
+    }
+
+    private fun exportTo(uri: Uri) {
+        onRepo("Saving ZIP…") { repo, branch ->
+            repo.pull(branch)
+            ZipOutputStream(contentResolver.openOutputStream(uri, "wt")!!.buffered()).use { out ->
+                repo.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }.forEach { file ->
+                    out.putNextEntry(ZipEntry(file.relativeTo(repo.work).invariantSeparatorsPath))
+                    file.inputStream().use { it.copyTo(out) }
+                    out.closeEntry()
+                }
+            }
+            "ZIP saved."
+        }
+    }
+
+    private fun validRepo(value: String) = Regex("[\\w.-]+/[\\w.-]+").matches(value)
+
+    private fun buildRepos() = with(ui) {
+        val page = pages.getValue(Page.REPOS)
+        page.addView(heading("Repositories", 25), gap(4))
+        val form = card()
+        val input = input("owner/name", code = true).apply { id = 1008 }
+        formField(form, "GitHub repository", input, 0)
+        form.addView(action("Add repository", Icon.PLUS, primary = true) {
+            val name = input.text.toString().trim().removeSuffix(".git")
+            if (!validRepo(name)) {
+                input.error = "Enter the repository as owner/name"
+                input.requestFocus()
+            } else {
+                prefs.edit().putStringSet("repos", saved() + name).apply()
+                select(name)
+                input.text.clear()
+                input.clearFocus()
+                getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
+                notifyUser("Added $name. Now tap Copy key.")
+            }
+        }, gap(12))
+        page.addView(form, gap(16))
+        page.addView(heading("My repositories"), gap(24))
+        repoList = column()
+        page.addView(repoList, gap())
+        refreshRepos()
+    }
+
+    private fun refreshRepos(): Unit = with(ui) {
+        repoList.removeAllViews()
+        val names = saved().sorted()
+        if (names.isEmpty()) {
+            repoList.addView(label("Add a repository above to create its deploy key.", 15, muted), gap(8))
+        }
+        for (name in names) {
+            val active = name == selected
+            val item = card()
+            if (active) item.background = shape(surface, green, 18)
+            val open = button(name) {
+                select(name)
+                showPage(Page.COMMIT)
+            }.apply {
+                contentDescription = if (active) "$name, selected. Open Commit" else "Open $name"
+                text = withIcon(if (active) Icon.CHECK else Icon.REPO, name, if (active) green else muted)
+                gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                setPadding(0, 0, 0, 0)
+                textSize = 17f
+            }
+            item.addView(open, gap())
+            val controls = row()
+            controls.addView(button("Copy key", green) { copyKey(name) }.apply {
+                text = withIcon(Icon.KEY, "Copy key", green)
+                contentDescription = "Copy key for $name"
+                background = interactive(tint)
+            }, weight())
+            controls.addView(iconButton(Icon.EDIT, "Edit $name") { editRepo(name) },
+                gap(0, -2).apply { marginStart = dp(8) })
+            controls.addView(iconButton(Icon.DELETE, "Delete $name", danger) { deleteRepo(name) },
+                gap(0, -2).apply { marginStart = dp(8) })
+            item.addView(controls, gap(8))
+            repoList.addView(item, gap(12))
+        }
+    }
+
+    private fun copyKey(name: String) {
+        perform("Preparing deploy key…") {
+            val key = Repo(filesDir, name).publicKey()
+            postResult {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", key))
+            }
+            "Key for $name copied. Add it on GitHub: Settings > Deploy keys > Allow write access."
+        }
+    }
+
+    private fun dirOf(name: String) = File(filesDir, name.replace("/", "__"))
+
+    private fun editRepo(name: String) = with(ui) {
+        val form = column()
+        val input = input("owner/name", code = true).apply { setText(name) }
+        formField(form, "GitHub repository", input, 0)
+        form.addView(label("Renaming keeps the deploy key and removes the local copy, including unpushed commits.",
+            14, gold), gap(12))
+        val modal = dialog("Edit repository").setView(scrolling(form))
+            .setPositiveButton("Save", null).setNegativeButton("Cancel", null).present()
+        modal.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val new = input.text.toString().trim().removeSuffix(".git")
+            when {
+                new == name -> modal.dismiss()
+                !validRepo(new) || new in saved() || dirOf(new).exists() ->
+                    input.error = "Use a new name in the form owner/name"
+                dirOf(name).exists() && !dirOf(name).renameTo(dirOf(new)) ->
+                    input.error = "Could not rename"
+                else -> {
+                    File(dirOf(new), "work").deleteRecursively()
+                    prefs.edit().putStringSet("repos", saved() - name + new)
+                        .putString("branch:$new", prefs.getString("branch:$name", null))
+                        .remove("branch:$name").apply()
+                    if (selected == name) select(new) else refreshRepos()
+                    modal.dismiss()
+                    notifyUser("Renamed. The deploy key was kept.")
+                }
+            }
+        }
+    }
+
+    private fun deleteRepo(name: String) = with(ui) {
+        dialog("Delete $name?")
+            .setMessage("Removes it, its deploy key and any unpushed commits from this phone. Nothing on GitHub is deleted. If this is the app update repo, updates will need a new key.")
+            .setPositiveButton("Delete") { _, _ ->
+                dirOf(name).deleteRecursively()
+                prefs.edit().putStringSet("repos", saved() - name).remove("branch:$name").apply()
+                if (selected == name) select("") else refreshRepos()
+                notifyUser("Deleted $name. Remove its key on GitHub too.")
+            }.setNegativeButton("Cancel", null).present(destructive = true)
+    }
+
+    private fun buildSettings() = with(ui) {
+        val page = pages.getValue(Page.SETTINGS)
+        page.addView(heading("Settings", 25), gap(4))
+        page.addView(heading("Appearance"), gap(24))
+        page.addView(Switch(this@MainActivity).apply {
+            text = withIcon(Icon.MOON, "Dark mode", muted)
+            contentDescription = "Dark mode"
+            textSize = 16f
+            typeface = strong
+            isChecked = dark
+            background = interactive(surface, line, 14)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            minimumHeight = dp(60)
+            setTextColor(ink)
+            thumbTintList = ColorStateList.valueOf(if (dark) green else muted)
+            trackTintList = ColorStateList.valueOf(if (dark) tint else line)
+            setOnCheckedChangeListener { _, on ->
+                if (!busy && on != dark) {
+                    prefs.edit().putBoolean("dark", on).apply()
+                    recreate()
+                }
+            }
+        }, gap(12))
+        page.addView(heading("RepoPush"), gap(24))
+        page.addView(link("Commit author", Icon.USER) { editAuthor() }, gap(12))
+        page.addView(link("App update", Icon.DOWNLOAD) { showPage(Page.UPDATE) }, gap(8))
+        page.addView(link("How to use", Icon.BOOK) { showGuide() }, gap(8))
+    }
+
+    private fun buildUpdate() = with(ui) {
+        val page = pages.getValue(Page.UPDATE)
+        page.addView(button("Settings", green) { showPage(Page.SETTINGS) }.apply {
+            contentDescription = "Back to Settings"
+            text = withIcon(Icon.BACK, "Settings", green)
+        }, gap(width = -2))
+        page.addView(heading("App update", 25), gap(8))
+        val form = card()
+        val version = packageManager.getPackageInfo(packageName, 0).versionName
+        form.addView(label(withIcon(Icon.PHONE, "Installed version $version", green), 16, ink, strong))
+        val source = input("owner/name", code = true).apply {
+            id = 1006
+            setText(prefs.getString("update", ""))
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    prefs.edit().putString("update", s.toString()).apply()
+                }
+            })
+        }
+        formField(form, "App update repo", source, 20)
+        form.addView(label("Use the repository that publishes RepoPush to the apk branch.", 14, muted), gap(8))
+        form.addView(action("Update app", Icon.DOWNLOAD, primary = true) {
+            val name = source.text.toString().trim()
+            if (!validRepo(name)) {
+                source.error = "Enter the app’s repo as owner/name"
+                source.requestFocus()
+            } else {
+                prefs.edit().putString("update", name).apply()
+                perform("Checking for updates…") {
+                    @Suppress("DEPRECATION")
+                    val installed = packageManager.getPackageInfo(packageName, 0).versionCode
+                    val apk = Repo(filesDir, name).fetchUpdate(File(cacheDir, "update"), installed)
+                    if (apk == null) "Already up to date." else {
+                        install(apk)
+                        "Confirm the update when asked."
                     }
                 }
-                "Zip saved."
             }
-        }
+        }, gap(20))
+        page.addView(form, gap(16))
+    }
 
-        page = pages[4]
-        section("Add repository")
-        val addName = field("owner/name")
-        lateinit var list: LinearLayout
-        fun dirOf(n: String) = File(filesDir, n.replace("/", "__"))
-        fun select(n: String) {
-            prefs.edit().putString("repo", n).apply()
-            repoName.setText(n)
-        }
-        fun copyKey(n: String) = run {
-            val k = Repo(filesDir, n).publicKey()
-            runOnUiThread {
-                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", k))
+    private fun showPreview(result: String) = with(ui) {
+        val list = column()
+        val lines = result.lines()
+        for (line in lines.take(301)) {
+            if (!line.contains('\t')) {
+                if (line.isNotBlank()) list.addView(label(line, 14, muted), gap(8))
+                continue
             }
-            "Key for $n copied. Add it on GitHub: Settings > Deploy keys > Allow write access."
-        }
-        fun refresh() {
-            list.removeAllViews()
-            val card = box
-            for (n in saved().sorted()) {
-                list.addView(TextView(this).apply {
-                    text = n; textSize = 15f; setTextColor(color("#F2F2F2", "#111111"))
-                }, gap(14))
-                val row = LinearLayout(this)
-                box = row
-                val copy = button("Copy key") { copyKey(n) }
-                val edit = button("Edit") {
-                    val input = EditText(this).apply { setSingleLine(); setText(n) }
-                    if (!busy) android.app.AlertDialog.Builder(this).setTitle("Edit repository").setView(input)
-                        .setPositiveButton("Save") { _, _ ->
-                            val new = input.text.toString().trim().removeSuffix(".git")
-                            if (new == n || busy) return@setPositiveButton
-                            if (!Regex("[\\w.-]+/[\\w.-]+").matches(new) || new in saved() || dirOf(new).exists()) {
-                                status.text = "Use a new name in the form owner/name"
-                            } else if (dirOf(n).exists() && !dirOf(n).renameTo(dirOf(new))) {
-                                status.text = "Could not rename"
-                            } else {
-                                File(dirOf(new), "work").deleteRecursively()
-                                val branch = prefs.getString("branch:$n", null)
-                                prefs.edit().putStringSet("repos", saved() - n + new)
-                                    .putString("branch:$new", branch).remove("branch:$n").apply()
-                                if (typed() == n) select(new)
-                                status.text = "Renamed. The deploy key was kept."
-                                refresh()
-                            }
-                        }
-                        .setNegativeButton("Cancel", null).show()
-                }
-                val delete = button("Delete") {
-                    if (!busy) android.app.AlertDialog.Builder(this).setTitle("Delete $n?")
-                        .setMessage("Removes it, its deploy key and any unpushed commits from this phone. Nothing on GitHub is deleted. If this is the app update repo, updates will need a new key.")
-                        .setPositiveButton("Delete") { _, _ ->
-                            if (!busy) {
-                                dirOf(n).deleteRecursively()
-                                prefs.edit().putStringSet("repos", saved() - n).remove("branch:$n").apply()
-                                if (typed() == n) select("")
-                                status.text = "Deleted $n. Remove its key on GitHub too."
-                                refresh()
-                            }
-                        }
-                        .setNegativeButton("Cancel", null).show()
-                }
-                for (b in listOf(copy, edit, delete)) b.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
-                list.addView(row, gap(6))
-                box = card
+            val (mark, tint, description) = when {
+                line.startsWith("A") -> Triple("+", green, "New file")
+                line.startsWith("D") -> Triple("−", danger, "Deleted file")
+                else -> Triple("•", gold, "Modified file")
             }
+            val path = line.substringAfter('\t')
+            val name = SpannableString(path)
+            name.setSpan(ForegroundColorSpan(muted), 0, path.lastIndexOf('/') + 1, 0)
+            val row = row()
+            row.addView(label(name, 14, ink, mono), weight())
+            row.addView(label(mark, 18, tint, strong).apply {
+                gravity = Gravity.CENTER
+                background = shape(surface, tint, 6)
+            }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(10) })
+            row.contentDescription = "$description, $path. View changes"
+            row.minimumHeight = dp(48)
+            row.background = interactive()
+            row.isFocusable = true
+            row.setOnClickListener { showText(path, patches[path] ?: "No preview for this file", true) }
+            list.addView(row, gap(8))
         }
-        button("Add repository", true) {
-            val n = addName.text.toString().trim().removeSuffix(".git")
-            try {
-                save(n)
-                repoName.setText(n)
-                addName.setText("")
-                refresh()
-                status.text = "Added $n. Now tap Copy key."
-            } catch (e: IllegalArgumentException) { status.text = e.message }
-        }
-        section("My repositories")
-        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(list)
-        refresh()
+        if (lines.size > 301) list.addView(label("And " + (lines.size - 301) + " more"), gap(8))
+        dialog("Changes").setView(scrolling(list)).setPositiveButton("Close", null).present()
+    }
 
-        status = TextView(this).apply {
-            textSize = 14f; setTextIsSelectable(true); maxLines = 5
-            movementMethod = android.text.method.ScrollingMovementMethod()
-            setTextColor(color("#C9C9D1", "#333333"))
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            setBackgroundColor(color("#0E0E10", "#FFFFFF"))
-            text = state?.getString("status") ?: "Ready"
+    private fun showText(title: String, value: String, diff: Boolean) = with(ui) {
+        val out = SpannableStringBuilder()
+        for (line in value.lineSequence().take(1500)) {
+            val start = out.length
+            out.append(line).append('\n')
+            val tint = when {
+                !diff -> null
+                line.startsWith("+") -> green
+                line.startsWith("-") -> danger
+                line.startsWith("@@") -> blue
+                else -> null
+            }
+            if (tint != null) out.setSpan(ForegroundColorSpan(tint), start, out.length, 33)
         }
-        screen.addView(status, LinearLayout.LayoutParams(-1, -2))
+        val body = label(out, 13, ink, mono).apply { setTextIsSelectable(true) }
+        dialog(title).setView(scrolling(HorizontalScrollView(this@MainActivity).apply { addView(body) }))
+            .setPositiveButton("Close", null).present()
+    }
+
+    private fun showGuide() = with(ui) {
+        val list = column()
+        fun step(icon: Icon, title: String, description: String) {
+            val step = row().apply { gravity = Gravity.TOP }
+            step.addView(icon(icon, green, 20).apply {
+                background = shape(tint, radius = 10)
+            }, LinearLayout.LayoutParams(dp(36), dp(36)))
+            val text = column()
+            text.addView(heading(title, 16))
+            text.addView(label(description, 14, muted), gap(4))
+            step.addView(text, weight(12))
+            list.addView(step, gap(16))
+        }
+        step(Icon.USER, "Set your commit author", "Tap the profile at the top to set your name and email.")
+        step(Icon.REPO, "Add a repository", "Open Repos and enter owner/name. Each repository gets its own deploy key.")
+        step(Icon.KEY, "Connect to GitHub", "Tap Copy key. In the repository’s GitHub settings, open Deploy keys, add the key and enable Allow write access.")
+        step(Icon.COMMIT, "Make a commit", "On Commit, choose your repository and branch. Add files, a ZIP or write a file. Enter a message, preview changes and tap Commit & push.")
+        step(Icon.SYNC, "Work locally", "Use Commit to local to save on this phone. Open Sync to push later, pull, compare branches or export a ZIP.")
+        dialog("How to use RepoPush").setView(scrolling(list))
+            .setPositiveButton("Got it") { _, _ -> prefs.edit().putBoolean("guided", true).apply() }.present()
     }
 
     private fun install(apk: File) {
@@ -572,7 +981,7 @@ class MainActivity : Activity() {
         if (code == PackageInstaller.STATUS_PENDING_USER_ACTION)
             startActivity(intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
         else if (code != PackageInstaller.STATUS_SUCCESS)
-            status.text = "Update failed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
+            notifyUser("Update failed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE), true)
     }
 
     private fun eachEntry(uri: Uri, action: (String, ZipInputStream) -> Unit) {
@@ -599,79 +1008,6 @@ class MainActivity : Activity() {
         }
     }
 
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        out.putStringArray("picked", picked.map { it.toString() }.toTypedArray())
-        out.putString("zip", zip?.toString())
-        out.putInt("page", current)
-        out.putString("status", status.text.toString())
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {
-        @Suppress("DEPRECATION")
-        if (!closeMenuOrGoHome()) super.onBackPressed()
-    }
-
-    /** Change list with a badge per file: green + is new, amber dot is modified. */
-    private fun showPreview(result: String) {
-        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(8), dp(18), dp(8)) }
-        fun text(value: CharSequence) = TextView(this).apply {
-            text = value; textSize = 14f; setTextColor(color("#F2F2F2", "#111111"))
-        }
-        val lines = result.lines()
-        for (line in lines.take(301)) {
-            if (!line.contains('\t')) { list.addView(text(line), gap(4)); continue }
-            val added = line.startsWith("A")
-            val deleted = line.startsWith("D")
-            val tint = if (added) color("#3FB950", "#1A7F37")
-                else if (deleted) color("#FF7B72", "#CF222E") else color("#D29922", "#9A6700")
-            val badge = text(if (added) "+" else if (deleted) "\u2212" else "\u2022").apply {
-                gravity = Gravity.CENTER; includeFontPadding = false; setTextColor(tint)
-                typeface = Typeface.DEFAULT_BOLD
-                contentDescription = if (added) "New file" else if (deleted) "Deleted file" else "Modified file"
-                background = shape(Color.TRANSPARENT, tint).apply { cornerRadius = dp(5).toFloat() }
-            }
-            val path = line.substringAfter('\t')
-            val name = android.text.SpannableString(path)
-            name.setSpan(android.text.style.ForegroundColorSpan(color("#8B8B93", "#6E7781")),
-                0, path.lastIndexOf('/') + 1, 0)
-            val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            row.addView(text(name), LinearLayout.LayoutParams(0, -2, 1f))
-            row.addView(badge, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(10) })
-            row.setOnClickListener { showText(path, patches[path] ?: "No preview for this file", true) }
-            row.minimumHeight = dp(36)
-            list.addView(row, gap(6))
-        }
-        if (lines.size > 301) list.addView(text("And ${lines.size - 301} more"), gap())
-        android.app.AlertDialog.Builder(this).setTitle("Changes")
-            .setView(ScrollView(this).apply { addView(list) })
-            .setPositiveButton("Close", null).show()
-    }
-
-    private fun showText(title: String, value: String, diff: Boolean) {
-        val out = android.text.SpannableStringBuilder()
-        for (line in value.lineSequence().take(1500)) {
-            val start = out.length
-            out.append(line).append('\n')
-            val tint = when {
-                !diff -> null
-                line.startsWith("+") -> color("#3FB950", "#1A7F37")
-                line.startsWith("-") -> color("#FF7B72", "#CF222E")
-                line.startsWith("@@") -> color("#58A6FF", "#0969DA")
-                else -> null
-            }
-            if (tint != null) out.setSpan(android.text.style.ForegroundColorSpan(tint), start, out.length, 33)
-        }
-        val body = TextView(this).apply {
-            text = out; textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true)
-            setTextColor(color("#F2F2F2", "#111111")); setPadding(dp(14), dp(8), dp(14), dp(8))
-        }
-        android.app.AlertDialog.Builder(this).setTitle(title)
-            .setView(ScrollView(this).apply { addView(HorizontalScrollView(this@MainActivity).apply { addView(body) }) })
-            .setPositiveButton("Close", null).show()
-    }
-
     private fun showFile(file: File, name: String) {
         val bytes = file.inputStream().use { input ->
             val buffer = ByteArray(100_000)
@@ -688,25 +1024,11 @@ class MainActivity : Activity() {
         showText(name, value, false)
     }
 
-    private fun showGuide() {
-        android.app.AlertDialog.Builder(this).setTitle("How to use RepoPush")
-            .setMessage(listOf(
-                "1. On Commit, tap Set commit author.",
-                "2. Open \u2630 > Repo setup and add your repository as owner/name.",
-                "3. Tap Copy key. On GitHub open the repo > Settings > Deploy keys, add it and tick Allow write access. Each repo needs its own key.",
-                "4. Choose files or a zip, or write a file.",
-                "5. Add a commit message and tap Commit & push. The result shows at the bottom.",
-                "Use Branch to switch branches and Repository to move between repos."
-            ).joinToString("\n\n"))
-            .setPositiveButton("Got it") { _, _ -> prefs.edit().putBoolean("guided", true).apply() }
-            .show()
-    }
-
     /** Keeps writes inside the repo and away from .git */
     private fun target(root: File, path: String): File {
         val f = File(root, path).canonicalFile
-        val rel = f.path.removePrefix(root.canonicalPath + "/")
-        require(rel != f.path && rel.split("/").none { it.equals(".git", true) }) { "Bad path: $path" }
+        val rel = f.path.removePrefix(root.canonicalPath + File.separator)
+        require(rel != f.path && rel.split(File.separatorChar).none { it.equals(".git", true) }) { "Bad path: $path" }
         f.parentFile!!.mkdirs()
         return f
     }
@@ -716,34 +1038,21 @@ class MainActivity : Activity() {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: "file"
 
-    private var busy = false
-    private fun run(job: () -> String) {
-        if (busy) return
-        busy = true
-        status.text = "Working…"
-        thread {
-            val out = try { job() } catch (e: Throwable) {
-                "Failed: " + generateSequence(e) { it.cause }.mapNotNull { it.message }.distinct().joinToString("\n")
-            }
-            runOnUiThread { busy = false; status.text = out }
-        }
-    }
-
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         if (res != RESULT_OK || data == null) return
         if (req == 3) {
-            data.data?.let(exportTo)
+            data.data?.let(::exportTo)
             return
         }
         if (req == 2) {
             zip = data.data
             showChosen()
-            status.text = "Zip chosen"
+            notifyUser("ZIP chosen. Hidden files are included.")
             return
         }
         val clip = data.clipData
         picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
         showChosen()
-        status.text = "${picked.size} file(s) chosen"
+        notifyUser("${picked.size} file(s) chosen")
     }
 }
