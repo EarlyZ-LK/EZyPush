@@ -2,6 +2,12 @@ package com.repopush
 
 import android.app.Activity
 import android.app.PendingIntent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.view.Gravity
+import android.view.View
 import android.content.pm.PackageInstaller
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -21,25 +27,90 @@ class MainActivity : Activity() {
     private lateinit var status: TextView
     private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
 
+    private var dark = true
+    private var nextId = 1000
+    private lateinit var page: LinearLayout
+
+    private fun color(night: String, day: String) = Color.parseColor(if (dark) night else day)
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun shape(fill: Int, line: Int = fill) = GradientDrawable().apply {
+        setColor(fill); cornerRadius = dp(12).toFloat(); setStroke(dp(1), line)
+    }
+    private fun gap(top: Int = 10) = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }
+
+    private fun section(title: String) {
+        box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = shape(color("#0E0E10", "#FFFFFF"), color("#242428", "#E1E4E8"))
+        }
+        box.addView(TextView(this).apply {
+            text = title; textSize = 16f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(color("#FFFFFF", "#111111"))
+        })
+        page.addView(box, gap(14))
+    }
+
     private fun field(hint: String, saveAs: String? = null, lines: Int = 1) = EditText(this).also { e ->
+        e.id = nextId++  // ids let Android keep typed text when the theme changes
         e.hint = hint
-        if (lines == 1) e.setSingleLine() else e.minLines = lines
-        saveAs?.let { e.setText(prefs.getString(it, "")); e.tag = it }
-        box.addView(e)
+        e.textSize = 15f
+        e.setTextColor(color("#F2F2F2", "#111111"))
+        e.setHintTextColor(color("#77777F", "#777F88"))
+        e.background = shape(color("#18181B", "#F6F8FA"), color("#2C2C31", "#D0D7DE"))
+        e.setPadding(dp(12), dp(12), dp(12), dp(12))
+        if (lines == 1) e.setSingleLine() else { e.minLines = lines; e.gravity = Gravity.TOP }
+        saveAs?.let { e.setText(prefs.getString(it, "")) }
+        box.addView(e, gap())
     }
 
-    private fun button(label: String, action: () -> Unit): Button = Button(this).also {
+    private fun button(label: String, primary: Boolean = false, action: () -> Unit): Button = Button(this).also {
         it.text = label
+        it.isAllCaps = false
+        it.stateListAnimator = null
+        it.setTextColor(if (primary) Color.WHITE else color("#F2F2F2", "#111111"))
+        it.background = if (primary) shape(Color.parseColor("#2F6FEB")) else shape(color("#1F1F23", "#EEF1F4"))
         it.setOnClickListener { action() }
-        box.addView(it)
+        box.addView(it, gap())
     }
 
+    @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
+        dark = prefs.getBoolean("dark", true)
+        setTheme(if (dark) android.R.style.Theme_DeviceDefault_NoActionBar
+            else android.R.style.Theme_DeviceDefault_Light_NoActionBar)
         super.onCreate(state)
         System.setProperty("user.home", filesDir.path)
-        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
-        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(box) })
+        val bg = color("#000000", "#F2F4F7")
+        window.statusBarColor = bg
+        window.navigationBarColor = bg
+        window.decorView.systemUiVisibility = if (dark) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (Build.VERSION.SDK_INT >= 29) window.decorView.isForceDarkAllowed = false
+        picked = state?.getStringArray("picked")?.map { Uri.parse(it) } ?: listOf()
+        zip = state?.getString("zip")?.let { Uri.parse(it) }
 
+        page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), dp(10), dp(14), dp(20)) }
+        val screen = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(bg) }
+        screen.addView(ScrollView(this).apply { addView(page) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        setContentView(screen)
+
+        page.addView(Switch(this).apply {
+            text = "RepoPush"; textSize = 22f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(color("#FFFFFF", "#111111"))
+            isChecked = dark
+            contentDescription = "Dark mode"
+            setOnCheckedChangeListener { view, on ->
+                if (busy) { if (on != dark) view.isChecked = dark }
+                else if (on != dark) { prefs.edit().putBoolean("dark", on).apply(); recreate() }
+            }
+        }, gap(0))
+        page.addView(TextView(this).apply {
+            text = "Switch: dark mode"; textSize = 12f; gravity = Gravity.END
+            setTextColor(color("#77777F", "#777F88"))
+        })
+
+        section("Repository")
         val repoName = field("Repository (owner/name)", "repo")
         val author = field("Your name", "author")
         val email = field("Your email", "email")
@@ -86,6 +157,7 @@ class MainActivity : Activity() {
                 "Public key copied. Add it in the repo: Settings > Deploy keys > Allow write access."
             }
         }
+        section("Files")
         val folder = field("Folder in repo (blank = root)")
         button("Choose files") {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
@@ -95,12 +167,13 @@ class MainActivity : Activity() {
             startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
                 .addCategory(Intent.CATEGORY_OPENABLE), 2)
         }
-        val strip = CheckBox(this).apply { text = "Remove the zip's top folder"; isChecked = true }
+        val strip = CheckBox(this).apply { id = nextId++; setTextColor(color("#F2F2F2", "#111111")); text = "Remove the zip's top folder"; isChecked = true }
         box.addView(strip)
         val path = field("Or write a file: path, e.g. notes/today.md")
         val content = field("File content (replaces the whole file)", lines = 6)
+        section("Commit")
         val message = field("Commit message")
-        button("Commit & push") {
+        button("Commit & push", true) {
             val files = picked
             val archive = zip
             val stripTop = strip.isChecked
@@ -123,6 +196,7 @@ class MainActivity : Activity() {
                 result
             }
         }
+        section("App update")
         val source = field("App update repo (owner/name)", "update")
         button("Update app") {
             val n = source.text.toString().trim()
@@ -135,8 +209,15 @@ class MainActivity : Activity() {
                 if (apk == null) "Already up to date." else { install(apk); "Confirm the update when asked." }
             }
         }
-        status = TextView(this).apply { textSize = 15f; setTextIsSelectable(true) }
-        box.addView(status)
+        status = TextView(this).apply {
+            textSize = 14f; setTextIsSelectable(true); maxLines = 5
+            movementMethod = android.text.method.ScrollingMovementMethod()
+            setTextColor(color("#C9C9D1", "#333333"))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setBackgroundColor(color("#0E0E10", "#FFFFFF"))
+            text = state?.getString("status") ?: "Ready"
+        }
+        screen.addView(status, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun install(apk: File) {
@@ -186,6 +267,13 @@ class MainActivity : Activity() {
             val path = listOf(dir, name.removePrefix(prefix)).filter { it.isNotEmpty() }.joinToString("/")
             target(root, path).outputStream().use { z.copyTo(it) }
         }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putStringArray("picked", picked.map { it.toString() }.toTypedArray())
+        out.putString("zip", zip?.toString())
+        out.putString("status", status.text.toString())
     }
 
     /** Keeps writes inside the repo and away from .git */

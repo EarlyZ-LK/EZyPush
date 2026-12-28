@@ -22,6 +22,8 @@ Each build on `main` or `master` publishes the APK to the `apk` branch. Enter th
 
 **Zip upload:** tap **Choose zip** to unpack a zip into the repo (or into the folder you entered), including hidden files like `.github` and `.gitignore`. It adds and replaces files but never deletes them. Files matched by `.gitignore` are skipped.
 
+The switch at the top changes between black (dark) and light mode.
+
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.
 - Commits go to the default branch until you switch. The choice is remembered for each repo.
