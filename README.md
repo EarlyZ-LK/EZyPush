@@ -14,19 +14,16 @@ In the app's repo, go to Settings > Secrets and variables > Actions and add `SIG
 Each build on `main` or `master` publishes the APK to the `apk` branch. Enter this repo under **App update repo** and tap **Update app**. Its deploy key must be added to the repo. Allow "Install unknown apps" if Android asks.
 
 ## Use
-1. Enter `owner/name`, your name and email.
-2. Tap **Copy deploy key**.
-3. On GitHub: repo > Settings > Deploy keys > Add deploy key. Paste it and tick **Allow write access**.
-4. To use another branch, tap **Branch** and pick one.
-5. Choose files and/or write a text file, add a message, tap **Commit & push**.
+1. Open ☰ > **Repo setup**, add `owner/name` and tap **Copy key**.
+2. On GitHub: repo > Settings > Deploy keys > Add deploy key. Tick **Allow write access**.
+3. On **Commit**, choose the repository and set the commit author.
+4. Choose files or a zip, or write a file, then tap **Commit & push**.
 
-**Zip upload:** tap **Choose zip** to unpack a zip into the repo (or into the folder you entered), including hidden files like `.github` and `.gitignore`. It adds and replaces files but never deletes them. Files matched by `.gitignore` are skipped.
-
-## Repository list
-Tap **My repositories** to choose a saved repo, add the one you typed or remove it. Repos you use are added automatically. Removing one keeps its deploy key on the phone.
+## Repo setup
+Open ☰ > **Repo setup** to add, edit or delete repos and copy each deploy key. Editing keeps the key. Deleting removes it from the phone only. Set the commit author in the **Commit** section.
 
 ## Menu
-Tap ☰ for **Commit**, **Settings** (name, email, dark mode) and **App update**.
+Tap ☰ for **Commit**, **Repo setup**, **Pull & compare**, **Settings** (dark mode) and **App update**.
 
 A short guide appears on first launch. Open it again from ☰ > **How to use**.
 

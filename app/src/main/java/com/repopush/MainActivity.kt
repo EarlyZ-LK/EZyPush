@@ -105,7 +105,7 @@ class MainActivity : Activity() {
         picked = state?.getStringArray("picked")?.map { Uri.parse(it) } ?: listOf()
         zip = state?.getString("zip")?.let { Uri.parse(it) }
 
-        val names = listOf("Commit", "Settings", "App update", "Pull & compare")
+        val names = listOf("Commit", "Settings", "App update", "Pull & compare", "Repo setup")
         pages = names.map { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(20)) } }
         val ink = color("#FFFFFF", "#111111")
         fun label(value: String, size: Float) = TextView(this).apply {
@@ -139,7 +139,7 @@ class MainActivity : Activity() {
         }
         scrim.setOnClickListener { open(false) }
         drawer.addView(label("RepoPush", 22f).apply { typeface = Typeface.DEFAULT_BOLD })
-        for (i in listOf(0, 3, 1, 2)) drawer.addView(label(names[i], 17f).apply { setOnClickListener { show(i) } })
+        for (i in listOf(0, 4, 3, 1, 2)) drawer.addView(label(names[i], 17f).apply { setOnClickListener { show(i) } })
         drawer.addView(label("How to use", 17f).apply { setOnClickListener { open(false); showGuide() } })
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(label("\u2630", 24f).apply { contentDescription = "Menu"; setOnClickListener { open(true) } })
@@ -163,33 +163,26 @@ class MainActivity : Activity() {
             require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the repository as owner/name" }
             prefs.edit().putStringSet("repos", saved() + n).putString("repo", n).apply()
         }
-        button("My repositories") {
+        repoName.visibility = View.GONE
+        lateinit var repoButton: Button
+        fun showRepo() { repoButton.text = "Repository: " + typed().ifEmpty { "choose" } }
+        repoButton = button("") {
             val list = saved().sorted()
-            android.app.AlertDialog.Builder(this)
-                .setTitle(if (list.isEmpty()) "No saved repositories yet" else "Choose repository")
+            if (list.isEmpty()) show(4)
+            else android.app.AlertDialog.Builder(this).setTitle("Choose repository")
                 .setItems(list.toTypedArray()) { _, i ->
-                    repoName.setText(list[i])
                     prefs.edit().putString("repo", list[i]).apply()
-                    status.text = "Selected " + list[i]
-                }
-                .setPositiveButton("Add current") { _, _ ->
-                    status.text = try { save(typed()); "Added " + typed() } catch (e: IllegalArgumentException) { e.message }
-                }
-                .setNeutralButton("Remove current") { _, _ ->
-                    val n = typed()
-                    if (n in saved()) {
-                        prefs.edit().putStringSet("repos", saved() - n).remove("repo").apply()
-                        repoName.setText("")
-                        status.text = "Removed $n from the list"
-                    } else status.text = "That repository is not in the list"
-                }
-                .show()
+                    repoName.setText(list[i])
+                }.show()
         }
+        showRepo()
+        repoName.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = showRepo()
+        })
         val repoCard = box
         page = pages[1]
-        section("Commit author")
-        val author = field("Your name", "author")
-        val email = field("Your email", "email")
         section("Appearance")
         box.addView(Switch(this).apply {
             text = "Dark mode"; textSize = 15f; isChecked = dark
@@ -204,8 +197,6 @@ class MainActivity : Activity() {
         fun repo(): Repo {
             val n = repoName.text.toString().trim().removeSuffix(".git")
             save(n)
-            prefs.edit().putString("author", author.text.toString())
-                .putString("email", email.text.toString()).apply()
             return Repo(filesDir, n)
         }
 
@@ -235,15 +226,6 @@ class MainActivity : Activity() {
             override fun afterTextChanged(s: android.text.Editable?) = showBranch()
         })
 
-        button("Copy deploy key") {
-            run {
-                val k = repo().publicKey()
-                runOnUiThread {
-                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", k))
-                }
-                "Public key copied. Add it in the repo: Settings > Deploy keys > Allow write access."
-            }
-        }
         section("Files")
         val folder = field("Folder in repo (blank = root)")
         button("Choose files") {
@@ -259,6 +241,22 @@ class MainActivity : Activity() {
         val path = field("Or write a file: path, e.g. notes/today.md")
         val content = field("File content (replaces the whole file)", lines = 6)
         section("Commit")
+        button("Set commit author") {
+            fun input(hint: String, key: String) = EditText(this).apply {
+                this.hint = hint; setSingleLine(); setText(prefs.getString(key, ""))
+            }
+            val name = input("Your name", "author")
+            val mail = input("Your email", "email")
+            val form = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(name); addView(mail)
+            }
+            android.app.AlertDialog.Builder(this).setTitle("Commit author").setView(form)
+                .setPositiveButton("Save") { _, _ ->
+                    prefs.edit().putString("author", name.text.toString().trim())
+                        .putString("email", mail.text.toString().trim()).apply()
+                }
+                .setNegativeButton("Cancel", null).show()
+        }
         val message = field("Commit message")
         button("Preview changes") {
             val files = picked
@@ -291,8 +289,8 @@ class MainActivity : Activity() {
             val p = path.text.toString().trim()
             val text = content.text.toString()
             val msg = message.text.toString().ifBlank { "Update from phone" }
-            val who = author.text.toString().ifBlank { "RepoPush" }
-            val mail = email.text.toString().ifBlank { "repopush@localhost" }
+            val who = prefs.getString("author", "")!!.ifBlank { "RepoPush" }
+            val mail = prefs.getString("email", "")!!.ifBlank { "repopush@localhost" }
             val branch = prefs.getString(branchKey(), null)
             run {
                 require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
@@ -383,6 +381,88 @@ class MainActivity : Activity() {
             }
         }
 
+        page = pages[4]
+        section("Add repository")
+        val addName = field("owner/name")
+        lateinit var list: LinearLayout
+        fun dirOf(n: String) = File(filesDir, n.replace("/", "__"))
+        fun select(n: String) {
+            prefs.edit().putString("repo", n).apply()
+            repoName.setText(n)
+        }
+        fun copyKey(n: String) = run {
+            val k = Repo(filesDir, n).publicKey()
+            runOnUiThread {
+                getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", k))
+            }
+            "Key for $n copied. Add it on GitHub: Settings > Deploy keys > Allow write access."
+        }
+        fun refresh() {
+            list.removeAllViews()
+            val card = box
+            for (n in saved().sorted()) {
+                list.addView(TextView(this).apply {
+                    text = n; textSize = 15f; setTextColor(color("#F2F2F2", "#111111"))
+                }, gap(14))
+                val row = LinearLayout(this)
+                box = row
+                val copy = button("Copy key") { copyKey(n) }
+                val edit = button("Edit") {
+                    val input = EditText(this).apply { setSingleLine(); setText(n) }
+                    if (!busy) android.app.AlertDialog.Builder(this).setTitle("Edit repository").setView(input)
+                        .setPositiveButton("Save") { _, _ ->
+                            val new = input.text.toString().trim().removeSuffix(".git")
+                            if (new == n || busy) return@setPositiveButton
+                            if (!Regex("[\\w.-]+/[\\w.-]+").matches(new) || new in saved() || dirOf(new).exists()) {
+                                status.text = "Use a new name in the form owner/name"
+                            } else if (dirOf(n).exists() && !dirOf(n).renameTo(dirOf(new))) {
+                                status.text = "Could not rename"
+                            } else {
+                                File(dirOf(new), "work").deleteRecursively()
+                                val branch = prefs.getString("branch:$n", null)
+                                prefs.edit().putStringSet("repos", saved() - n + new)
+                                    .putString("branch:$new", branch).remove("branch:$n").apply()
+                                if (typed() == n) select(new)
+                                status.text = "Renamed. The deploy key was kept."
+                                refresh()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null).show()
+                }
+                val delete = button("Delete") {
+                    if (!busy) android.app.AlertDialog.Builder(this).setTitle("Delete $n?")
+                        .setMessage("Removes it and its deploy key from this phone. Nothing on GitHub is deleted. If this is the app update repo, updates will need a new key.")
+                        .setPositiveButton("Delete") { _, _ ->
+                            if (!busy) {
+                                dirOf(n).deleteRecursively()
+                                prefs.edit().putStringSet("repos", saved() - n).remove("branch:$n").apply()
+                                if (typed() == n) select("")
+                                status.text = "Deleted $n. Remove its key on GitHub too."
+                                refresh()
+                            }
+                        }
+                        .setNegativeButton("Cancel", null).show()
+                }
+                for (b in listOf(copy, edit, delete)) b.layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
+                list.addView(row, gap(6))
+                box = card
+            }
+        }
+        button("Add repository", true) {
+            val n = addName.text.toString().trim().removeSuffix(".git")
+            try {
+                save(n)
+                repoName.setText(n)
+                addName.setText("")
+                refresh()
+                status.text = "Added $n. Now tap Copy key."
+            } catch (e: IllegalArgumentException) { status.text = e.message }
+        }
+        section("My repositories")
+        list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(list)
+        refresh()
+
         status = TextView(this).apply {
             textSize = 14f; setTextIsSelectable(true); maxLines = 5
             movementMethod = android.text.method.ScrollingMovementMethod()
@@ -460,12 +540,12 @@ class MainActivity : Activity() {
     private fun showGuide() {
         android.app.AlertDialog.Builder(this).setTitle("How to use RepoPush")
             .setMessage(listOf(
-                "1. Open \u2630 > Settings and enter your name and email.",
-                "2. On Commit, enter the repository as owner/name.",
-                "3. Tap Copy deploy key. On GitHub open the repo > Settings > Deploy keys, add it and tick Allow write access. Each repo needs its own key.",
+                "1. On Commit, tap Set commit author.",
+                "2. Open \u2630 > Repo setup and add your repository as owner/name.",
+                "3. Tap Copy key. On GitHub open the repo > Settings > Deploy keys, add it and tick Allow write access. Each repo needs its own key.",
                 "4. Choose files or a zip, or write a file.",
                 "5. Add a commit message and tap Commit & push. The result shows at the bottom.",
-                "Use Branch to switch branches and My repositories to move between repos."
+                "Use Branch to switch branches and Repository to move between repos."
             ).joinToString("\n\n"))
             .setPositiveButton("Got it") { _, _ -> prefs.edit().putBoolean("guided", true).apply() }
             .show()
