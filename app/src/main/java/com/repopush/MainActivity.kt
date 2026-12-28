@@ -260,6 +260,29 @@ class MainActivity : Activity() {
         val content = field("File content (replaces the whole file)", lines = 6)
         section("Commit")
         val message = field("Commit message")
+        button("Preview changes") {
+            val files = picked
+            val archive = zip
+            val stripTop = strip.isChecked
+            val dir = folder.text.toString().trim().trim('/')
+            val p = path.text.toString().trim()
+            val text = content.text.toString()
+            val branch = prefs.getString(branchKey(), null)
+            run {
+                require(files.isNotEmpty() || archive != null || p.isNotEmpty()) { "Choose files, a zip or a file path" }
+                val result = repo().preview(branch) { root ->
+                    archive?.let { unzip(it, root, dir, stripTop) }
+                    for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
+                        .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
+                    if (p.isNotEmpty()) target(root, p).writeText(text)
+                }
+                runOnUiThread {
+                    android.app.AlertDialog.Builder(this).setTitle("Preview").setMessage(result)
+                        .setPositiveButton("Close", null).show()
+                }
+                "Preview ready. Nothing was pushed."
+            }
+        }
         button("Commit & push", true) {
             val files = picked
             val archive = zip

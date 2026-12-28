@@ -85,14 +85,14 @@ class Repo(base: File, val name: String) {
             if (wanted != null && wanted != git.repository.branch) {
                 checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
                 git.reset().setMode(ResetCommand.ResetType.HARD).call()
-                git.clean().setForce(true).setCleanDirectories(true).call()
+                git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
                 git.checkout().setName(wanted)
                     .setCreateBranch(git.repository.findRef("refs/heads/$wanted") == null)
                     .setStartPoint("origin/$wanted").call()
             }
             git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.let {
                 git.reset().setMode(ResetCommand.ResetType.HARD).setRef(it.name).call()
-                git.clean().setForce(true).setCleanDirectories(true).call()
+                git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
             }
         } catch (e: Throwable) {
             git.close()
@@ -137,6 +137,27 @@ class Repo(base: File, val name: String) {
                 "Files that differ (A added, M modified, D deleted):\n${files.ifEmpty { "none" }}\n\n" +
                 "Only in ${repo.branch}:\n${lines(ahead.take(30)).ifEmpty { "none" }}\n\n" +
                 "Only in $other:\n${lines(behind.take(30)).ifEmpty { "none" }}"
+        }
+    }
+
+    /** Applies the changes to the local copy, lists them, then undoes them. */
+    fun preview(wanted: String?, apply: (File) -> Unit): String {
+        sync(wanted).use { git ->
+            val branch = git.repository.branch
+            try {
+                apply(work)
+                git.add().addFilepattern(".").call()
+                val state = git.status().call()
+                val found = (state.added.map { "A  $it" } + state.changed.map { "M  $it" }).sortedBy { it.drop(3) }
+                return "Branch $branch: ${state.added.size} to add, ${state.changed.size} to modify\n\n" +
+                    found.joinToString("\n").ifEmpty { "Nothing would change." }
+            } finally {
+                if (git.repository.resolve("HEAD") == null) work.deleteRecursively()
+                else {
+                    git.reset().setMode(ResetCommand.ResetType.HARD).call()
+                    git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
+                }
+            }
         }
     }
 
