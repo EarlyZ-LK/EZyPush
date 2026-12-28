@@ -1,0 +1,123 @@
+package com.repopush
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.widget.*
+import java.io.File
+import kotlin.concurrent.thread
+
+class MainActivity : Activity() {
+    private var picked = listOf<Uri>()
+    private lateinit var box: LinearLayout
+    private lateinit var status: TextView
+    private val prefs by lazy { getSharedPreferences("app", MODE_PRIVATE) }
+
+    private fun field(hint: String, saveAs: String? = null, lines: Int = 1) = EditText(this).also { e ->
+        e.hint = hint
+        if (lines == 1) e.setSingleLine() else e.minLines = lines
+        saveAs?.let { e.setText(prefs.getString(it, "")); e.tag = it }
+        box.addView(e)
+    }
+
+    private fun button(label: String, action: () -> Unit) = Button(this).also {
+        it.text = label
+        it.setOnClickListener { action() }
+        box.addView(it)
+    }
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        System.setProperty("user.home", filesDir.path)
+        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+        setContentView(ScrollView(this).apply { fitsSystemWindows = true; addView(box) })
+
+        val repoName = field("Repository (owner/name)", "repo")
+        val author = field("Your name", "author")
+        val email = field("Your email", "email")
+        fun repo(): Repo {
+            val n = repoName.text.toString().trim().removeSuffix(".git")
+            require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the repository as owner/name" }
+            prefs.edit().putString("repo", n).putString("author", author.text.toString())
+                .putString("email", email.text.toString()).apply()
+            return Repo(filesDir, n)
+        }
+
+        button("Copy deploy key") {
+            run {
+                val k = repo().publicKey()
+                runOnUiThread {
+                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", k))
+                }
+                "Public key copied. Add it in the repo: Settings > Deploy keys > Allow write access."
+            }
+        }
+        val folder = field("Folder in repo (blank = root)")
+        button("Choose files") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 1)
+        }
+        val path = field("Or write a file: path, e.g. notes/today.md")
+        val content = field("File content (replaces the whole file)", lines = 6)
+        val message = field("Commit message")
+        button("Commit & push") {
+            val files = picked
+            val dir = folder.text.toString().trim().trim('/')
+            val p = path.text.toString().trim()
+            val text = content.text.toString()
+            val msg = message.text.toString().ifBlank { "Update from phone" }
+            val who = author.text.toString().ifBlank { "RepoPush" }
+            val mail = email.text.toString().ifBlank { "repopush@localhost" }
+            run {
+                require(files.isNotEmpty() || p.isNotEmpty()) { "Choose files or enter a file path" }
+                val result = repo().commitAndPush(msg, who, mail) { root ->
+                    for (uri in files) target(root, listOf(dir, nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/"))
+                        .outputStream().use { out -> contentResolver.openInputStream(uri)!!.use { it.copyTo(out) } }
+                    if (p.isNotEmpty()) target(root, p).writeText(text)
+                }
+                runOnUiThread { picked = emptyList() }
+                result
+            }
+        }
+        status = TextView(this).apply { textSize = 15f; setTextIsSelectable(true) }
+        box.addView(status)
+    }
+
+    /** Keeps writes inside the repo and away from .git */
+    private fun target(root: File, path: String): File {
+        val f = File(root, path).canonicalFile
+        val rel = f.path.removePrefix(root.canonicalPath + "/")
+        require(rel != f.path && rel.split("/").none { it.equals(".git", true) }) { "Bad path: $path" }
+        f.parentFile!!.mkdirs()
+        return f
+    }
+
+    private fun nameOf(uri: Uri): String =
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        } ?: "file"
+
+    private var busy = false
+    private fun run(job: () -> String) {
+        if (busy) return
+        busy = true
+        status.text = "Working…"
+        thread {
+            val out = try { job() } catch (e: Throwable) {
+                "Failed: " + generateSequence(e) { it.cause }.mapNotNull { it.message }.distinct().joinToString("\n")
+            }
+            runOnUiThread { busy = false; status.text = out }
+        }
+    }
+
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        if (res != RESULT_OK || data == null) return
+        val clip = data.clipData
+        picked = if (clip != null) (0 until clip.itemCount).map { clip.getItemAt(it).uri } else listOfNotNull(data.data)
+        status.text = "Selected: " + picked.joinToString { nameOf(it) }
+    }
+}
