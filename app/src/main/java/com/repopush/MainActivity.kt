@@ -112,12 +112,40 @@ class MainActivity : Activity() {
 
         section("Repository")
         val repoName = field("Repository (owner/name)", "repo")
+        fun typed() = repoName.text.toString().trim().removeSuffix(".git")
+        fun saved() = (prefs.getStringSet("repos", null) ?: setOfNotNull(prefs.getString("repo", null))).toSet()
+        fun save(n: String) {
+            require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the repository as owner/name" }
+            prefs.edit().putStringSet("repos", saved() + n).putString("repo", n).apply()
+        }
+        button("My repositories") {
+            val list = saved().sorted()
+            android.app.AlertDialog.Builder(this)
+                .setTitle(if (list.isEmpty()) "No saved repositories yet" else "Choose repository")
+                .setItems(list.toTypedArray()) { _, i ->
+                    repoName.setText(list[i])
+                    prefs.edit().putString("repo", list[i]).apply()
+                    status.text = "Selected " + list[i]
+                }
+                .setPositiveButton("Add current") { _, _ ->
+                    status.text = try { save(typed()); "Added " + typed() } catch (e: IllegalArgumentException) { e.message }
+                }
+                .setNeutralButton("Remove current") { _, _ ->
+                    val n = typed()
+                    if (n in saved()) {
+                        prefs.edit().putStringSet("repos", saved() - n).remove("repo").apply()
+                        repoName.setText("")
+                        status.text = "Removed $n from the list"
+                    } else status.text = "That repository is not in the list"
+                }
+                .show()
+        }
         val author = field("Your name", "author")
         val email = field("Your email", "email")
         fun repo(): Repo {
             val n = repoName.text.toString().trim().removeSuffix(".git")
-            require(Regex("[\\w.-]+/[\\w.-]+").matches(n)) { "Enter the repository as owner/name" }
-            prefs.edit().putString("repo", n).putString("author", author.text.toString())
+            save(n)
+            prefs.edit().putString("author", author.text.toString())
                 .putString("email", email.text.toString()).apply()
             return Repo(filesDir, n)
         }

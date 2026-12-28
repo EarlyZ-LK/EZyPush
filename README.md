@@ -24,6 +24,9 @@ Each build on `main` or `master` publishes the APK to the `apk` branch. Enter th
 
 The switch at the top changes between black (dark) and light mode.
 
+## Repository list
+Tap **My repositories** to choose a saved repo, add the one you typed or remove it. Repos you use are added automatically. Removing one keeps its deploy key on the phone.
+
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.
 - Commits go to the default branch until you switch. The choice is remembered for each repo.
