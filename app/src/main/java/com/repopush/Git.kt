@@ -6,6 +6,10 @@ import com.jcraft.jsch.Session
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
+import org.eclipse.jgit.diff.DiffEntry
+import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.revwalk.RevCommit
+import org.eclipse.jgit.treewalk.CanonicalTreeParser
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.SshTransport
 import org.eclipse.jgit.transport.JschConfigSessionFactory
@@ -67,15 +71,16 @@ class Repo(base: File, val name: String) {
         return apk.takeIf { File(dir, "version.txt").readText().trim().toInt() > installed }
     }
 
-    /** Fresh copy of the remote, apply changes, commit, push. */
-    fun commitAndPush(message: String, author: String, email: String, wanted: String?, apply: (File) -> Unit): String {
+    /** Clones if needed, then makes the local copy match GitHub. */
+    private fun sync(wanted: String?): Git {
         publicKey()
         if (!File(work, ".git/config").exists()) {
             work.deleteRecursively()
             Git.cloneRepository().setURI(url)
                 .setDirectory(work).setTransportConfigCallback(ssh).call().close()
         }
-        Git.open(work).use { git ->
+        val git = Git.open(work)
+        try {
             git.fetch().setTransportConfigCallback(ssh).setRemoveDeletedRefs(true).call()
             if (wanted != null && wanted != git.repository.branch) {
                 checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
@@ -85,11 +90,60 @@ class Repo(base: File, val name: String) {
                     .setCreateBranch(git.repository.findRef("refs/heads/$wanted") == null)
                     .setStartPoint("origin/$wanted").call()
             }
-            val branch = git.repository.branch
-            git.repository.resolve("refs/remotes/origin/$branch")?.let {
+            git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.let {
                 git.reset().setMode(ResetCommand.ResetType.HARD).setRef(it.name).call()
                 git.clean().setForce(true).setCleanDirectories(true).call()
             }
+        } catch (e: Throwable) {
+            git.close()
+            throw e
+        }
+        return git
+    }
+
+    private fun lines(commits: Iterable<RevCommit>) =
+        commits.joinToString("\n") { "${it.name.take(7)} ${it.shortMessage} (${it.authorIdent.name})" }
+
+    fun pull(wanted: String?): String {
+        val before = if (!File(work, ".git/config").exists()) null else Git.open(work).use {
+            it.repository.resolve("refs/remotes/origin/${wanted ?: it.repository.branch}")
+        }
+        sync(wanted).use { git ->
+            val head = git.repository.resolve("HEAD") ?: return "The repository is empty."
+            val log = git.log().add(head).setMaxCount(30)
+            if (before != null) log.not(before)
+            val found = lines(log.call())
+            val title = if (before == null) "Latest commits" else "New commits"
+            return "Branch ${git.repository.branch}\n" +
+                if (found.isEmpty()) "Already up to date." else "$title (up to 30):\n$found"
+        }
+    }
+
+    fun compare(wanted: String?, other: String): String {
+        sync(wanted).use { git ->
+            val repo = git.repository
+            val mine = checkNotNull(repo.resolve("HEAD")) { "The repository is empty." }
+            val theirs = checkNotNull(repo.resolve("refs/remotes/origin/$other")) { "Branch $other not found" }
+            val ahead = git.log().add(mine).not(theirs).call().toList()
+            val behind = git.log().add(theirs).not(mine).call().toList()
+            val files = repo.newObjectReader().use { reader ->
+                fun tree(id: ObjectId) = CanonicalTreeParser(null, reader, repo.resolve(id.name + "^{tree}"))
+                git.diff().setOldTree(tree(theirs)).setNewTree(tree(mine)).setShowNameAndStatusOnly(true).call()
+                    .joinToString("\n") {
+                        it.changeType.name.take(1) + "  " + if (it.changeType == DiffEntry.ChangeType.DELETE) it.oldPath else it.newPath
+                    }
+            }
+            return "${repo.branch} compared with $other\n${ahead.size} ahead, ${behind.size} behind\n\n" +
+                "Files that differ (A added, M modified, D deleted):\n${files.ifEmpty { "none" }}\n\n" +
+                "Only in ${repo.branch}:\n${lines(ahead.take(30)).ifEmpty { "none" }}\n\n" +
+                "Only in $other:\n${lines(behind.take(30)).ifEmpty { "none" }}"
+        }
+    }
+
+    /** Fresh copy of the remote, apply changes, commit, push. */
+    fun commitAndPush(message: String, author: String, email: String, wanted: String?, apply: (File) -> Unit): String {
+        sync(wanted).use { git ->
+            val branch = git.repository.branch
             apply(work)
             git.add().addFilepattern(".").call()
             if (git.status().call().isClean) return "Nothing changed, so nothing to commit."

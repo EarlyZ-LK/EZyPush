@@ -30,6 +30,9 @@ Tap ☰ for **Commit**, **Settings** (name, email, dark mode) and **App update**
 
 A short guide appears on first launch. Open it again from ☰ > **How to use**.
 
+## Pull and compare
+Open ☰ > **Pull & compare**. **Pull** lists new commits, **Compare with branch** shows how two branches on GitHub differ, and **Save copy as zip** exports the latest files.
+
 ## Notes
 - A deploy key works for one repo only. Each repo you enter gets its own key.
 - Commits go to the default branch until you switch. The choice is remembered for each repo.

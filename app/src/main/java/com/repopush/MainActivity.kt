@@ -17,7 +17,9 @@ import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.*
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
 class MainActivity : Activity() {
@@ -33,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var pages: List<LinearLayout>
     private lateinit var drawer: LinearLayout
     private var current = 0
+    private var exportTo: (Uri) -> Unit = {}
     private var closeMenuOrGoHome: () -> Boolean = { false }
 
     private fun color(night: String, day: String) = Color.parseColor(if (dark) night else day)
@@ -102,7 +105,7 @@ class MainActivity : Activity() {
         picked = state?.getStringArray("picked")?.map { Uri.parse(it) } ?: listOf()
         zip = state?.getString("zip")?.let { Uri.parse(it) }
 
-        val names = listOf("Commit", "Settings", "App update")
+        val names = listOf("Commit", "Settings", "App update", "Pull & compare")
         pages = names.map { LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(20)) } }
         val ink = color("#FFFFFF", "#111111")
         fun label(value: String, size: Float) = TextView(this).apply {
@@ -136,7 +139,7 @@ class MainActivity : Activity() {
         }
         scrim.setOnClickListener { open(false) }
         drawer.addView(label("RepoPush", 22f).apply { typeface = Typeface.DEFAULT_BOLD })
-        names.forEachIndexed { i, n -> drawer.addView(label(n, 17f).apply { setOnClickListener { show(i) } }) }
+        for (i in listOf(0, 3, 1, 2)) drawer.addView(label(names[i], 17f).apply { setOnClickListener { show(i) } })
         drawer.addView(label("How to use", 17f).apply { setOnClickListener { open(false); showGuide() } })
         val bar = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         bar.addView(label("\u2630", 24f).apply { contentDescription = "Menu"; setOnClickListener { open(true) } })
@@ -298,6 +301,65 @@ class MainActivity : Activity() {
                 if (apk == null) "Already up to date." else { install(apk); "Confirm the update when asked." }
             }
         }
+        page = pages[3]
+        section("Pull & compare")
+        box.addView(TextView(this).apply {
+            text = "Uses the repository and branch chosen on the Commit page."
+            setTextColor(color("#C9C9D1", "#333333"))
+        }, gap())
+        val output = TextView(this).apply {
+            id = nextId++; freezesText = true; textSize = 13f; typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true); setTextColor(color("#F2F2F2", "#111111"))
+        }
+        button("Pull", true) {
+            val branch = prefs.getString(branchKey(), null)
+            run {
+                val text = repo().pull(branch)
+                runOnUiThread { output.text = text }
+                "Pull finished."
+            }
+        }
+        button("Compare with branch") {
+            val branch = prefs.getString(branchKey(), null)
+            run {
+                val r = repo()
+                val list = r.branches()
+                check(list.isNotEmpty()) { "No branches yet." }
+                runOnUiThread {
+                    android.app.AlertDialog.Builder(this).setTitle("Compare with")
+                        .setItems(list.toTypedArray()) { _, i ->
+                            run {
+                                val text = r.compare(branch, list[i])
+                                runOnUiThread { output.text = text }
+                                "Compare finished."
+                            }
+                        }.show()
+                }
+                "Choose a branch."
+            }
+        }
+        button("Save copy as zip") {
+            val name = repoName.text.toString().trim().substringAfterLast('/').ifEmpty { "repo" }
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "$name.zip"), 3)
+        }
+        box.addView(output, gap())
+        exportTo = { uri ->
+            val branch = prefs.getString(branchKey(), null)
+            run {
+                val r = repo()
+                r.pull(branch)
+                ZipOutputStream(contentResolver.openOutputStream(uri, "wt")!!.buffered()).use { out ->
+                    r.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }.forEach { f ->
+                        out.putNextEntry(ZipEntry(f.relativeTo(r.work).invariantSeparatorsPath))
+                        f.inputStream().use { it.copyTo(out) }
+                        out.closeEntry()
+                    }
+                }
+                "Zip saved."
+            }
+        }
+
         status = TextView(this).apply {
             textSize = 14f; setTextIsSelectable(true); maxLines = 5
             movementMethod = android.text.method.ScrollingMovementMethod()
@@ -415,6 +477,10 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(req: Int, res: Int, data: Intent?) {
         if (res != RESULT_OK || data == null) return
+        if (req == 3) {
+            data.data?.let(exportTo)
+            return
+        }
         if (req == 2) {
             zip = data.data
             status.text = "Selected zip: " + (zip?.let { nameOf(it) } ?: "none")
