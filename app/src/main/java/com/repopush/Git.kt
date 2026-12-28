@@ -7,6 +7,11 @@ import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
 import org.eclipse.jgit.diff.DiffEntry
+import org.eclipse.jgit.diff.DiffFormatter
+import org.eclipse.jgit.dircache.DirCacheIterator
+import org.eclipse.jgit.treewalk.AbstractTreeIterator
+import org.eclipse.jgit.treewalk.EmptyTreeIterator
+import java.io.ByteArrayOutputStream
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
@@ -19,6 +24,9 @@ import java.io.File
 
 // Port 443 works on mobile networks that block port 22. Host key is GitHub's published ECDSA key.
 private const val HOST_KEY = "[ssh.github.com]:443 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg="
+
+/** Patch text per file from the latest preview or compare. */
+val patches = java.util.concurrent.ConcurrentHashMap<String, String>()
 
 class Repo(base: File, val name: String) {
     private val root = File(base, name.replace("/", "__"))
@@ -151,11 +159,9 @@ class Repo(base: File, val name: String) {
             try {
                 apply(work)
                 git.add().addFilepattern(".").call()
-                val state = git.status().call()
-                val found = (state.added.map { "A\t$it" } + state.changed.map { "M\t$it" })
-                    .sortedBy { it.substringAfter('\t') }
-                return "Branch $branch: ${state.added.size} new, ${state.changed.size} modified\n" +
-                    found.joinToString("\n").ifEmpty { "Nothing would change." }
+                val files = changes(git, git.repository.resolve("HEAD"),
+                    DirCacheIterator(git.repository.readDirCache()))
+                return "Branch $branch. Tap a file to see its changes.\n" + files.ifEmpty { "Nothing would change." }
             } finally {
                 if (git.repository.resolve("HEAD") == null) work.deleteRecursively()
                 else {
@@ -198,16 +204,36 @@ class Repo(base: File, val name: String) {
         val remote = repo.resolve("refs/remotes/origin/${repo.branch}")
         val head = repo.resolve("HEAD") ?: return@use "Nothing committed yet."
         val files = repo.newObjectReader().use { reader ->
-            fun tree(id: ObjectId) = CanonicalTreeParser(null, reader, repo.resolve(id.name + "^{tree}"))
-            val old = if (remote == null) org.eclipse.jgit.treewalk.EmptyTreeIterator() else tree(remote)
-            git.diff().setOldTree(old).setNewTree(tree(head)).setShowNameAndStatusOnly(true).call()
-                .joinToString("\n") {
-                    it.changeType.name.take(1) + "\t" + if (it.changeType == DiffEntry.ChangeType.DELETE) it.oldPath else it.newPath
-                }
+            changes(git, remote, CanonicalTreeParser(null, reader, repo.resolve(head.name + "^{tree}")))
         }
         val warning = if (behind(git) > 0 && unpushed(git).isNotEmpty())
             "\nGitHub has newer commits, so a push will be rejected." else ""
         summary(git) + warning + "\n" + lines(unpushed(git)) + "\n" + files.ifEmpty { "No file differences." }
+    }
+
+    /** Lists what differs from the old commit and keeps each file's patch for viewing. */
+    private fun changes(git: Git, old: ObjectId?, new: AbstractTreeIterator): String {
+        val repo = git.repository
+        patches.clear()
+        return repo.newObjectReader().use { reader ->
+            val before = if (old == null) EmptyTreeIterator()
+                else CanonicalTreeParser(null, reader, repo.resolve(old.name + "^{tree}"))
+            val entries = git.diff().setOldTree(before).setNewTree(new).setShowNameAndStatusOnly(true).call()
+            val out = ByteArrayOutputStream()
+            DiffFormatter(out).use { formatter ->
+                formatter.setRepository(repo)
+                entries.mapIndexed { i, e ->
+                    val path = if (e.changeType == DiffEntry.ChangeType.DELETE) e.oldPath else e.newPath
+                    if (i < 300) {
+                        out.reset()
+                        formatter.format(e)
+                        formatter.flush()
+                        patches[path] = out.toString("UTF-8").take(30_000)
+                    }
+                    e.changeType.name.take(1) + "\t" + path
+                }.joinToString("\n")
+            }
+        }
     }
 
     private fun send(git: Git): String {

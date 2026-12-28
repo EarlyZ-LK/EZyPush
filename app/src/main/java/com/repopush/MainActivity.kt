@@ -266,6 +266,22 @@ class MainActivity : Activity() {
             val branch = prefs.getString(branchKey(), null)
             run { repo().fetch(branch) }
         }
+        button("View files") {
+            val branch = prefs.getString(branchKey(), null)
+            run {
+                val r = repo()
+                r.cloneLocal(branch)
+                val files = r.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }
+                    .map { it.relativeTo(r.work).invariantSeparatorsPath }.sorted().toList()
+                check(files.isNotEmpty()) { "The local repository is empty." }
+                runOnUiThread {
+                    android.app.AlertDialog.Builder(this).setTitle("Local files")
+                        .setItems(files.toTypedArray()) { _, i -> showFile(File(r.work, files[i]), files[i]) }
+                        .setNegativeButton("Close", null).show()
+                }
+                "${files.size} local file(s)"
+            }
+        }
         section("Files")
         val folder = field("Folder in repo (blank = root)")
         button("Choose files") {
@@ -623,12 +639,53 @@ class MainActivity : Activity() {
             val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
             row.addView(text(name), LinearLayout.LayoutParams(0, -2, 1f))
             row.addView(badge, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(10) })
-            list.addView(row, gap(10))
+            row.setOnClickListener { showText(path, patches[path] ?: "No preview for this file", true) }
+            row.minimumHeight = dp(36)
+            list.addView(row, gap(6))
         }
         if (lines.size > 301) list.addView(text("And ${lines.size - 301} more"), gap())
         android.app.AlertDialog.Builder(this).setTitle("Changes")
             .setView(ScrollView(this).apply { addView(list) })
             .setPositiveButton("Close", null).show()
+    }
+
+    private fun showText(title: String, value: String, diff: Boolean) {
+        val out = android.text.SpannableStringBuilder()
+        for (line in value.lineSequence().take(1500)) {
+            val start = out.length
+            out.append(line).append('\n')
+            val tint = when {
+                !diff -> null
+                line.startsWith("+") -> color("#3FB950", "#1A7F37")
+                line.startsWith("-") -> color("#FF7B72", "#CF222E")
+                line.startsWith("@@") -> color("#58A6FF", "#0969DA")
+                else -> null
+            }
+            if (tint != null) out.setSpan(android.text.style.ForegroundColorSpan(tint), start, out.length, 33)
+        }
+        val body = TextView(this).apply {
+            text = out; textSize = 12f; typeface = Typeface.MONOSPACE; setTextIsSelectable(true)
+            setTextColor(color("#F2F2F2", "#111111")); setPadding(dp(14), dp(8), dp(14), dp(8))
+        }
+        android.app.AlertDialog.Builder(this).setTitle(title)
+            .setView(ScrollView(this).apply { addView(HorizontalScrollView(this@MainActivity).apply { addView(body) }) })
+            .setPositiveButton("Close", null).show()
+    }
+
+    private fun showFile(file: File, name: String) {
+        val bytes = file.inputStream().use { input ->
+            val buffer = ByteArray(100_000)
+            var size = 0
+            while (size < buffer.size) {
+                val n = input.read(buffer, size, buffer.size - size)
+                if (n < 0) break
+                size += n
+            }
+            buffer.copyOf(size)
+        }
+        val value = if (bytes.contains(0.toByte())) "Binary file, ${file.length()} bytes"
+            else String(bytes) + if (file.length() > bytes.size) "\n[cut off]" else ""
+        showText(name, value, false)
     }
 
     private fun showGuide() {

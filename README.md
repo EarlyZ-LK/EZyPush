@@ -33,6 +33,9 @@ Chosen files and zips are listed on **Commit**. Tap ✕ to remove one. Switching
 ## Local repo
 **Clone** and **Fetch** keep a copy on the phone. **Commit to local** saves without pushing, **Compare with GitHub** shows what differs and **Push** uploads it. **Discard local commits** returns to the GitHub version.
 
+## Viewing files
+**View files** opens the files in the local copy. In **Preview changes** or **Compare with GitHub**, tap a file to see added and removed lines.
+
 ## Preview
 In the change list, a green **+** marks a new file and an amber dot marks a modified one.
 
