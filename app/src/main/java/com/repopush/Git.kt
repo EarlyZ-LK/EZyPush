@@ -6,6 +6,7 @@ import com.jcraft.jsch.Session
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
+import org.eclipse.jgit.api.errors.TransportException
 import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.dircache.DirCacheIterator
@@ -17,6 +18,7 @@ import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.SshTransport
+import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
 import org.eclipse.jgit.transport.JschConfigSessionFactory
 import org.eclipse.jgit.transport.OpenSshConfig
 import org.eclipse.jgit.util.FS
@@ -28,7 +30,9 @@ private const val HOST_KEY = "[ssh.github.com]:443 ecdsa-sha2-nistp256 AAAAE2VjZ
 /** Patch text per file from the latest preview or compare. */
 val patches = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-class Repo(base: File, val name: String) {
+class Repo(base: File, val name: String, private val github: GitHub) {
+    // Sign-in covers this repo: use HTTPS. Otherwise fall back to its deploy key over SSH.
+    private val signIn = github.covers(name)
     private val root = File(base, name.replace("/", "__"))
     private val key = File(root, "id_rsa")
     private val pub = File(root, "id_rsa.pub")
@@ -45,8 +49,9 @@ class Repo(base: File, val name: String) {
         return pub.readText().trim()
     }
 
-    private val ssh = TransportConfigCallback { transport ->
-        (transport as SshTransport).sshSessionFactory = object : JschConfigSessionFactory() {
+    private val auth = TransportConfigCallback { transport ->
+        if (signIn) transport.credentialsProvider = UsernamePasswordCredentialsProvider("x-access-token", github.token())
+        else if (transport is SshTransport) transport.sshSessionFactory = object : JschConfigSessionFactory() {
             override fun createDefaultJSch(fs: FS) = JSch().apply {
                 addIdentity(key.path)
                 setKnownHosts(HOST_KEY.byteInputStream())
@@ -59,21 +64,33 @@ class Repo(base: File, val name: String) {
         }
     }
 
-    private val url = "ssh://git@ssh.github.com:443/$name.git"
+    private val url = if (signIn) "https://github.com/$name.git" else "ssh://git@ssh.github.com:443/$name.git"
+
+    private fun prepare() {
+        if (!signIn) publicKey()
+    }
 
     fun branches(): List<String> {
-        publicKey()
-        return Git.lsRemoteRepository().setRemote(url).setHeads(true).setTransportConfigCallback(ssh)
+        prepare()
+        return Git.lsRemoteRepository().setRemote(url).setHeads(true).setTransportConfigCallback(auth)
             .call().map { it.name.removePrefix("refs/heads/") }.sorted()
     }
 
     /** Returns the APK from the "apk" branch if it is newer than the installed app. */
     fun fetchUpdate(dir: File, installed: Int): File? {
-        publicKey()
-        dir.deleteRecursively()
-        Git.cloneRepository().setURI(url).setDirectory(dir).setCloneAllBranches(false)
-            .setBranchesToClone(listOf("refs/heads/apk")).setBranch("refs/heads/apk")
-            .setTransportConfigCallback(ssh).call().close()
+        fun download(from: String, callback: TransportConfigCallback?) {
+            dir.deleteRecursively()
+            Git.cloneRepository().setURI(from).setDirectory(dir).setCloneAllBranches(false)
+                .setBranchesToClone(listOf("refs/heads/apk")).setBranch("refs/heads/apk")
+                .setTransportConfigCallback(callback).call().close()
+        }
+        // A public repo needs no login. A private one uses sign-in or its deploy key.
+        try {
+            download("https://github.com/$name.git", null)
+        } catch (e: TransportException) {
+            prepare()
+            download(url, auth)
+        }
         val apk = File(dir, "RepoPush.apk")
         check(apk.exists()) { "No build found on the apk branch yet" }
         return apk.takeIf { File(dir, "version.txt").readText().trim().toInt() > installed }
@@ -81,15 +98,20 @@ class Repo(base: File, val name: String) {
 
     /** Clones if needed, then makes the local copy match GitHub. */
     private fun sync(wanted: String?, fetch: Boolean = true): Git {
-        publicKey()
+        prepare()
         if (!File(work, ".git/config").exists()) {
             work.deleteRecursively()
             Git.cloneRepository().setURI(url)
-                .setDirectory(work).setTransportConfigCallback(ssh).call().close()
+                .setDirectory(work).setTransportConfigCallback(auth).call().close()
         }
         val git = Git.open(work)
         try {
-            if (fetch) git.fetch().setTransportConfigCallback(ssh).setRemoveDeletedRefs(true).call()
+            // The sign-in method can change after cloning
+            git.repository.config.apply {
+                setString("remote", "origin", "url", url)
+                save()
+            }
+            if (fetch) git.fetch().setTransportConfigCallback(auth).setRemoveDeletedRefs(true).call()
             if (wanted != null && wanted != git.repository.branch) {
                 checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
                 git.reset().setMode(ResetCommand.ResetType.HARD).call()
@@ -240,7 +262,7 @@ class Repo(base: File, val name: String) {
     }
 
     private fun send(git: Git): String {
-        for (result in git.push().setTransportConfigCallback(ssh).add("HEAD").call())
+        for (result in git.push().setTransportConfigCallback(auth).add("HEAD").call())
             for (u in result.remoteUpdates)
                 check(u.status == RemoteRefUpdate.Status.OK || u.status == RemoteRefUpdate.Status.UP_TO_DATE) {
                     "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, discard local commits and commit again."

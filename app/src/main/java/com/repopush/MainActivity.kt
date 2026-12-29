@@ -49,6 +49,9 @@ class MainActivity : Activity() {
     private lateinit var spinner: ProgressBar
     private lateinit var noticeIcon: TextView
     private lateinit var dismissNotice: Button
+    private val github by lazy { GitHub(this) }
+    private lateinit var account: LinearLayout
+    private var signingIn = false
     private var current = Page.COMMIT
     private var busy = false
     private var failed = false
@@ -108,7 +111,7 @@ class MainActivity : Activity() {
         bar.addView(icon(Icon.BRANCH, onAccent, 22).apply {
             background = shape(accent, radius = 10)
         }, LinearLayout.LayoutParams(dp(34), dp(34)))
-        bar.addView(label("RepoPush", 21, ink, brand).apply { letterSpacing = -0.045f }, weight(10))
+        bar.addView(label("EZyPush", 21, ink, brand).apply { letterSpacing = -0.045f }, weight(10))
         bar.addView(iconButton(Icon.HELP, "How to use", muted) { showGuide() })
         author = button("", green) { editAuthor() }.apply {
             contentDescription = "Set commit author"
@@ -297,7 +300,7 @@ class MainActivity : Activity() {
     private fun onRepo(progress: String, job: (Repo, String?) -> String) {
         if (!hasTarget()) return
         // Capture both before starting the worker, so Git never reads a live View.
-        val repo = Repo(filesDir, selected)
+        val repo = Repo(filesDir, selected, github)
         val target = branch
         perform(progress) { job(repo, target) }
     }
@@ -357,7 +360,7 @@ class MainActivity : Activity() {
         }
         info.addView(toggle, gap(width = -2))
         if (empty) {
-            info.addView(label("Connect with a GitHub deploy key", 14, muted), gap(4))
+            info.addView(label("Sign in with GitHub or use a deploy key", 14, muted), gap(4))
         } else {
             val name = branch ?: "Default branch"
             val switch = button(name, green) { chooseBranch() }.apply {
@@ -520,7 +523,7 @@ class MainActivity : Activity() {
             return
         }
         val msg = message.text.toString().ifBlank { "Update from phone" }
-        val who = prefs.getString("author", "").orEmpty().ifBlank { "RepoPush" }
+        val who = prefs.getString("author", "").orEmpty().ifBlank { "EZyPush" }
         val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
         fun applyChanges(root: File) {
             archive?.let { unzip(it, root, dir, stripTop) }
@@ -700,6 +703,8 @@ class MainActivity : Activity() {
     private fun buildRepos() = with(ui) {
         val page = pages.getValue(Page.REPOS)
         page.addView(heading("Repositories", 25), gap(4))
+        account = column()
+        page.addView(account, gap())
         val form = card()
         val input = input("owner/name", code = true).apply { id = 1008 }
         formField(form, "GitHub repository", input, 0)
@@ -714,7 +719,7 @@ class MainActivity : Activity() {
                 input.text.clear()
                 input.clearFocus()
                 getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(input.windowToken, 0)
-                notifyUser("Added $name. Now tap Copy key.")
+                notifyUser(if (github.covers(name)) "Added $name." else "Added $name. Now tap Copy key.")
             }
         }, gap(12))
         page.addView(form, gap(16))
@@ -725,10 +730,11 @@ class MainActivity : Activity() {
     }
 
     private fun refreshRepos(): Unit = with(ui) {
+        showAccount()
         repoList.removeAllViews()
         val names = saved().sorted()
         if (names.isEmpty()) {
-            repoList.addView(label("Add a repository above to create its deploy key.", 15, muted), gap(8))
+            repoList.addView(label("Add a repository above.", 15, muted), gap(8))
         }
         for (name in names) {
             val active = name == selected
@@ -746,7 +752,8 @@ class MainActivity : Activity() {
             }
             item.addView(open, gap())
             val controls = row()
-            controls.addView(button("Copy key", green) { copyKey(name) }.apply {
+            if (github.covers(name)) controls.addView(label("Uses GitHub sign-in", 14, muted), weight())
+            else controls.addView(button("Copy key", green) { copyKey(name) }.apply {
                 text = withIcon(Icon.KEY, "Copy key", green)
                 contentDescription = "Copy key for $name"
                 background = interactive(tint)
@@ -760,9 +767,127 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun showAccount(): Unit = with(ui) {
+        account.removeAllViews()
+        val card = card()
+        if (github.signedIn) {
+            val who = github.login.ifEmpty { "GitHub" }
+            card.addView(label(withIcon(Icon.USER, "Signed in as $who", green), 16, ink, strong))
+            card.addView(action("Add from GitHub", Icon.PLUS, primary = true) { loadGitHubRepos() }, gap(12))
+            card.addView(link("Choose repository access", Icon.KEY) { manageAccess() }, gap(8))
+            card.addView(link("Sign out", Icon.CLOSE, danger) {
+                github.signOut()
+                refreshRepos()
+                notifyUser("Signed out. To revoke access too, open GitHub Settings > Applications.")
+            }, gap(8))
+        } else {
+            card.addView(action("Sign in with GitHub", Icon.USER, primary = true) { signIn() })
+            card.addView(label("Or add a repository below and use a deploy key.", 14, muted), gap(8))
+        }
+        account.addView(card, gap(16))
+    }
+
+    private fun signIn() {
+        if (github.clientId.isEmpty()) setUpGitHub() else startSignIn()
+    }
+
+    private fun setUpGitHub() = with(ui) {
+        val form = column()
+        val id = input("Client ID", code = true).apply { setText(github.clientId) }
+        val slug = input("my-app-name", code = true).apply { setText(github.slug) }
+        formField(form, "GitHub App Client ID", id, 0)
+        formField(form, "App URL name, from github.com/apps/NAME", slug)
+        dialog("GitHub App setup").setView(scrolling(form)).setPositiveButton("Continue") { _, _ ->
+            github.clientId = id.text.toString().trim()
+            github.slug = slug.text.toString().trim()
+            if (github.clientId.isNotEmpty()) startSignIn()
+        }.setNegativeButton("Cancel", null).present()
+    }
+
+    private fun startSignIn() {
+        if (signingIn) return
+        perform("Contacting GitHub…") {
+            val code = github.start()
+            postResult { showCode(code) }
+            "Enter the code on GitHub."
+        }
+    }
+
+    private fun showCode(code: GitHub.Code) = with(ui) {
+        signingIn = true
+        var cancelled = false
+        val body = column()
+        body.addView(label(code.user, 28, ink, mono).apply {
+            gravity = Gravity.CENTER
+            setTextIsSelectable(true)
+        }, gap(8))
+        body.addView(label("Open GitHub, enter this code, then come back here.", 14, muted), gap(12))
+        val modal = dialog("Sign in with GitHub").setView(scrolling(body))
+            .setPositiveButton("Copy & open", null).setNegativeButton("Cancel", null).present()
+        modal.setCanceledOnTouchOutside(false)
+        modal.setOnDismissListener {
+            cancelled = true
+            signingIn = false
+        }
+        modal.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("code", code.user))
+            openUrl(code.url)
+        }
+        // A separate flag per attempt, so an old worker can never close a newer dialog.
+        thread {
+            val result = runCatching { github.await(code) { cancelled || isDestroyed } }
+            val loaded = if (result.getOrNull() == true) runCatching { github.refresh() } else null
+            postResult {
+                if (result.getOrNull() == false) return@postResult
+                if (modal.isShowing) modal.dismiss()
+                refreshRepos()
+                val error = result.exceptionOrNull() ?: loaded?.exceptionOrNull()
+                if (error != null) notifyUser("Failed: ${error.message}", true)
+                else notifyUser(if (github.repos.isEmpty()) "Signed in. Now choose repository access."
+                    else "Signed in. Tap Add from GitHub.")
+            }
+        }
+    }
+
+    private fun loadGitHubRepos() {
+        perform("Loading repositories…") {
+            val all = github.refresh()
+            postResult {
+                refreshRepos()
+                pickRepos(all.filter { name -> saved().none { it.equals(name, true) } })
+            }
+            if (all.isEmpty()) "No repositories yet. Tap Choose repository access." else "${all.size} repositories available."
+        }
+    }
+
+    private fun pickRepos(names: List<String>) = with(ui) {
+        if (names.isEmpty()) return@with
+        val checked = BooleanArray(names.size)
+        dialog("Add repositories")
+            .setMultiChoiceItems(names.toTypedArray(), checked) { _, index, on -> checked[index] = on }
+            .setPositiveButton("Add") { _, _ ->
+                val added = names.filterIndexed { index, _ -> checked[index] }
+                if (added.isNotEmpty()) {
+                    prefs.edit().putStringSet("repos", saved() + added).apply()
+                    select(added.first())
+                    notifyUser("Added ${added.size} repository(s).")
+                }
+            }.setNegativeButton("Cancel", null).present()
+    }
+
+    private fun manageAccess() {
+        openUrl(if (github.slug.isEmpty()) "https://github.com/settings/installations"
+            else "https://github.com/apps/${Uri.encode(github.slug)}/installations/new")
+    }
+
+    private fun openUrl(url: String) {
+        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+            .onFailure { notifyUser("No browser found. Open $url", true) }
+    }
+
     private fun copyKey(name: String) {
         perform("Preparing deploy key…") {
-            val key = Repo(filesDir, name).publicKey()
+            val key = Repo(filesDir, name, github).publicKey()
             postResult {
                 getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("key", key))
             }
@@ -835,7 +960,7 @@ class MainActivity : Activity() {
                 }
             }
         }, gap(12))
-        page.addView(heading("RepoPush"), gap(24))
+        page.addView(heading("EZyPush"), gap(24))
         page.addView(link("Commit author", Icon.USER) { editAuthor() }, gap(12))
         page.addView(link("App update", Icon.DOWNLOAD) { showPage(Page.UPDATE) }, gap(8))
         page.addView(link("How to use", Icon.BOOK) { showGuide() }, gap(8))
@@ -853,7 +978,7 @@ class MainActivity : Activity() {
         form.addView(label(withIcon(Icon.PHONE, "Installed version $version", green), 16, ink, strong))
         val source = input("owner/name", code = true).apply {
             id = 1006
-            setText(prefs.getString("update", ""))
+            setText(prefs.getString("update", "").orEmpty().ifEmpty { BuildConfig.UPDATE_REPO })
             addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
@@ -863,7 +988,7 @@ class MainActivity : Activity() {
             })
         }
         formField(form, "App update repo", source, 20)
-        form.addView(label("Use the repository that publishes RepoPush to the apk branch.", 14, muted), gap(8))
+        form.addView(label("Use the repository that publishes EZyPush to the apk branch.", 14, muted), gap(8))
         form.addView(action("Update app", Icon.DOWNLOAD, primary = true) {
             val name = source.text.toString().trim()
             if (!validRepo(name)) {
@@ -874,7 +999,7 @@ class MainActivity : Activity() {
                 perform("Checking for updates…") {
                     @Suppress("DEPRECATION")
                     val installed = packageManager.getPackageInfo(packageName, 0).versionCode
-                    val apk = Repo(filesDir, name).fetchUpdate(File(cacheDir, "update"), installed)
+                    val apk = Repo(filesDir, name, github).fetchUpdate(File(cacheDir, "update"), installed)
                     if (apk == null) "Already up to date." else {
                         install(apk)
                         "Confirm the update when asked."
@@ -951,11 +1076,11 @@ class MainActivity : Activity() {
             list.addView(step, gap(16))
         }
         step(Icon.USER, "Set your commit author", "Tap the profile at the top to set your name and email.")
-        step(Icon.REPO, "Add a repository", "Open Repos and enter owner/name. Each repository gets its own deploy key.")
-        step(Icon.KEY, "Connect to GitHub", "Tap Copy key. In the repository’s GitHub settings, open Deploy keys, add the key and enable Allow write access.")
+        step(Icon.REPO, "Add a repository", "Open Repos and enter owner/name. Pick it after signing in, or type it yourself.")
+        step(Icon.KEY, "Connect to GitHub", "On Repos, tap Sign in with GitHub. Or use a deploy key: Tap Copy key. In the repository’s GitHub settings, open Deploy keys, add the key and enable Allow write access.")
         step(Icon.COMMIT, "Make a commit", "On Commit, choose your repository and branch. Add files, a ZIP or write a file. Enter a message, preview changes and tap Commit & push.")
         step(Icon.SYNC, "Work locally", "Use Commit to local to save on this phone. Open Sync to push later, pull, compare branches or export a ZIP.")
-        dialog("How to use RepoPush").setView(scrolling(list))
+        dialog("How to use EZyPush").setView(scrolling(list))
             .setPositiveButton("Got it") { _, _ -> prefs.edit().putBoolean("guided", true).apply() }.present()
     }
 
