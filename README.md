@@ -17,6 +17,7 @@ Add `owner/name` on **Repos**, tap **Copy key**, then add it on GitHub under rep
 - **Staging:** individual files, ZIP archives or text written in the app. Tap ✕ to remove an item; switching repository clears them.
 - **Local work:** **Clone**, **Fetch**, **Commit to local**, **Push local commits** and **Discard local commits**.
 - **Review:** **Preview** and **Compare with GitHub** show changed files; tap one to see its lines. **View files** opens the local copy.
+- **Actions:** **Actions runs** shows running and recent workflow runs for one or all saved repositories. Private repositories need sign-in.
 - **Sync:** **Pull**, **Compare with branch** and **Save copy as ZIP**.
 
 ## Updates
@@ -26,7 +27,7 @@ The app checks the latest GitHub release when it opens, and from **Settings > Ap
 Android Studio: **Build > Build APK**. GitHub Actions: push the project, then download `EZyPush-apk` from the **Build APK** run.
 
 1. **Signing:** add the Actions **secrets** `SIGNING_KEY` and `SIGNING_PASSWORD`. Keep a private backup and never commit them.
-2. **GitHub sign-in:** create a GitHub App with **Device Flow** enabled, webhook off, **Contents: Read and write** (plus **Workflows: Read and write** to push workflow files). Allow **Any account** if others will use it.
+2. **GitHub sign-in:** create a GitHub App with **Device Flow** enabled, webhook off, **Contents: Read and write** and **Actions: Read-only** (plus **Workflows: Read and write** to push workflow files). Allow **Any account** if others will use it.
 3. Add the Actions **variables** `CLIENT_ID` and `APP_SLUG` (the name in `github.com/apps/NAME`). No client secret is used. Without them, the app asks on first sign-in.
 
 A build signed with your own key cannot install over one signed with another key.

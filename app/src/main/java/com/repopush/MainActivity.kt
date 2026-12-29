@@ -510,6 +510,11 @@ class MainActivity : Activity() {
         page.addView(message, gap(12))
         page.addView(action("Commit & push", Icon.UP, primary = true) { submit(push = true) }, gap(20))
         page.addView(action("Commit to local", Icon.COMMIT) { submit() }, gap(10))
+        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(10))
+    }
+
+    private fun showActions() {
+        if (hasTarget()) ActionsScreen(this, ui, github, selected, (saved() + selected).sorted()).show()
     }
 
     private fun showEditor(visible: Boolean) = with(ui) {
@@ -673,6 +678,7 @@ class MainActivity : Activity() {
         page.addView(action("Push local commits", Icon.PUSH, primary = true) {
             onRepo("Pushing local commits…") { r, b -> r.push(b) }
         }, gap(8))
+        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
         page.addView(heading("Pull & compare"), gap(24))
         page.addView(link("Pull", Icon.PULL) {
             onRepo("Pulling from GitHub…") { repo, branch ->
