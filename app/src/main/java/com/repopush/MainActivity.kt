@@ -57,6 +57,7 @@ class MainActivity : Activity() {
     private lateinit var account: LinearLayout
     private var signingIn = false
     private var current = Page.COMMIT
+    private lateinit var syncStatus: TextView
     private var busy = false
     private var failed = false
 
@@ -264,6 +265,7 @@ class MainActivity : Activity() {
     }
 
     private fun setWorking(working: Boolean) {
+        if (!working) refreshStatus()
         busy = working
         fun setEnabled(view: View) {
             if (view is ViewGroup) {
@@ -340,6 +342,7 @@ class MainActivity : Activity() {
             page.removeViewAt(0)
             page.addView(repositoryPanel(), 0, ui.gap())
         }
+        refreshStatus()
     }
 
     private fun repositoryPanel() = with(ui) {
@@ -505,13 +508,21 @@ class MainActivity : Activity() {
         showEditor(writing)
         showChosen()
 
-        message = input("Update from phone", lines = 2).apply { id = 1005 }
+        message = input("Describe your changes…", lines = 2).apply { id = 1005 }
         page.addView(heading("Commit message").apply { labelFor = message.id }, gap(24))
         page.addView(message, gap(12))
-        page.addView(action("Commit & push", Icon.UP, primary = true) { submit(push = true) }, gap(20))
-        page.addView(action("Commit to local", Icon.COMMIT) { submit() }, gap(10))
-        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(10))
+        page.addView(action("Commit & push", Icon.UP, primary = true) { if (hasMessage()) submit(push = true) }, gap(20))
+        page.addView(action("Commit locally", Icon.COMMIT) { if (hasMessage()) submit() }, gap(10))
+        page.addView(heading("Repository activity", 16), gap(28))
+        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
         page.addView(link("Releases", Icon.ARCHIVE) { showReleases() }, gap(10))
+    }
+
+    private fun hasMessage(): Boolean {
+        if (message.text.isNotBlank()) return true
+        message.requestFocus()
+        notifyUser("Describe your changes first.", true)
+        return false
     }
 
     private fun showActions() {
@@ -664,42 +675,68 @@ class MainActivity : Activity() {
         }.setNegativeButton("Cancel", null).present()
     }
 
+    private fun refreshStatus() {
+        if (!::syncStatus.isInitialized) return
+        val name = selected
+        if (name.isEmpty()) {
+            syncStatus.text = "Choose a repository to see its status."
+            return
+        }
+        val access = if (github.covers(name)) "Access: GitHub sign-in" else "Access: deploy key"
+        thread {
+            val state = runCatching { Repo(filesDir, name, github).localStatus() ?: "Not cloned yet. Tap Fetch." }
+                .getOrDefault("Local status unavailable")
+            postResult { if (name == selected) syncStatus.text = "$state\n$access" }
+        }
+    }
+
     private fun buildSync() = with(ui) {
         val page = pages.getValue(Page.SYNC)
         page.addView(repositoryPanel(), gap())
+        val status = card()
+        status.addView(heading("Status", 17), gap())
+        syncStatus = label("", 14, muted)
+        status.addView(syncStatus, gap(6))
+        page.addView(status, gap(12))
+        refreshStatus()
+        page.addView(heading("Remote"), gap(20))
+        page.addView(group(
+            tile("Pull changes", Icon.PULL, blue) {
+                onRepo("Pulling from GitHub…") { repo, branch ->
+                    val result = repo.pull(branch)
+                    postResult { output.text = result }
+                    "Pull finished."
+                }
+            },
+            tile("Push commits", Icon.PUSH, green) { onRepo("Pushing local commits…") { r, b -> r.push(b) } }
+        ), gap(10))
         page.addView(heading("Local repository"), gap(20))
         page.addView(group(
-            tile("Clone", Icon.CLONE, blue) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } },
             tile("Fetch", Icon.FETCH, violet) { onRepo("Fetching…") { r, b -> r.fetch(b) } },
-            tile("View files", Icon.OPEN, gold) { browseFiles() }
-        ), gap(12))
-        page.addView(link("Compare with GitHub", Icon.COMPARE) {
-            onRepo("Comparing with GitHub…") { repo, branch ->
-                val result = repo.pending(branch)
-                postResult { showPreview(result) }
-                "Compare ready."
-            }
-        }, gap(12))
-        page.addView(action("Push local commits", Icon.PUSH, primary = true) {
-            onRepo("Pushing local commits…") { r, b -> r.push(b) }
-        }, gap(8))
-        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
-        page.addView(link("Releases", Icon.ARCHIVE) { showReleases() }, gap(8))
-        page.addView(heading("Pull & compare"), gap(24))
-        page.addView(link("Pull", Icon.PULL) {
-            onRepo("Pulling from GitHub…") { repo, branch ->
-                val result = repo.pull(branch)
-                postResult { output.text = result }
-                "Pull finished."
-            }
-        }, gap(12))
-        page.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
-        page.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
+            tile("Compare", Icon.COMPARE, gold) {
+                onRepo("Comparing with GitHub…") { repo, branch ->
+                    val result = repo.pending(branch)
+                    postResult { showPreview(result) }
+                    "Compare ready."
+                }
+            },
+            tile("View files", Icon.OPEN, blue) { browseFiles() }
+        ), gap(10))
+        val more = column().apply { visibility = View.GONE }
+        page.addView(link("More actions", Icon.BRANCH) {
+            more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
+        }, gap(16))
+        page.addView(more, gap())
+        more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
+        more.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
+        more.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
             if (!hasTarget()) return@link
             val name = selected.substringAfterLast('/').ifEmpty { "repo" }
             startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
                 .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "$name.zip"), 3)
         }, gap(8))
+        more.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
+        more.addView(link("Releases", Icon.ARCHIVE) { showReleases() }, gap(8))
         output = label("", 13, ink, mono).apply {
             id = 1007
             freezesText = true
@@ -714,6 +751,8 @@ class MainActivity : Activity() {
             visibility = View.GONE
         }
         page.addView(output, gap(16))
+        page.addView(heading("Danger zone", 16).apply { setTextColor(danger) }, gap(28))
+        page.addView(label("Discarding removes commits that have not been pushed.", 13, muted), gap(4))
         page.addView(link("Discard local commits", Icon.DELETE, danger) {
             dialog("Discard local commits?")
                 .setMessage("Unpushed commits on this branch will be lost.")

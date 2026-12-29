@@ -193,6 +193,17 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     private fun summary(git: Git) =
         "Branch ${git.repository.branch}: ${unpushed(git).size} to push, ${behind(git)} behind"
 
+    /** Reads the phone's copy only, without using the network. Null if not cloned. */
+    fun localStatus(): String? {
+        if (!File(work, ".git/config").exists()) return null
+        return Git.open(work).use { git ->
+            val fetched = File(work, ".git/FETCH_HEAD")
+            val time = if (!fetched.exists()) "not yet"
+                else java.text.DateFormat.getDateTimeInstance(3, 3).format(java.util.Date(fetched.lastModified()))
+            "${git.repository.branch}\n${unpushed(git).size} commits ahead · ${behind(git)} behind\nLast fetched: $time"
+        }
+    }
+
     fun cloneLocal(wanted: String?): String {
         val had = File(work, ".git/config").exists()
         sync(wanted, fetch = false).use {
