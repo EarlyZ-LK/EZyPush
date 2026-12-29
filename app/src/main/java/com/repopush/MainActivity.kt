@@ -223,6 +223,10 @@ class MainActivity : Activity() {
             getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(it.windowToken, 0)
             it.clearFocus()
         }
+        if (current != page) pages.getValue(page).run {
+            alpha = 0f
+            animate().alpha(1f).setDuration(140).start()
+        }
         current = page
         pages.forEach { (key, view) -> view.visibility = if (page == key) View.VISIBLE else View.GONE }
         scroller.scrollTo(0, 0)
@@ -364,9 +368,13 @@ class MainActivity : Activity() {
             clipToOutline = true
         }
         val graphWidth = if (resources.configuration.fontScale > 1.3f) 68 else 110
-        panel.addView(BranchArt(this), FrameLayout.LayoutParams(dp(graphWidth), -1, Gravity.END))
-        val info = column().apply { setPadding(dp(16), dp(14), dp(graphWidth), dp(12)) }
-        info.addView(label("REPOSITORY", 12, muted, strong).apply { letterSpacing = 0.12f })
+        panel.addView(BranchArt(this).apply { alpha = 0.45f }, FrameLayout.LayoutParams(dp(graphWidth), -1, Gravity.END))
+        val info = column().apply { setPadding(dp(16), dp(8), dp(graphWidth), dp(6)) }
+        info.addView(label(when {
+            selected.isEmpty() -> "REPOSITORY"
+            github.covers(selected) -> "REPOSITORY · SIGNED IN"
+            else -> "REPOSITORY · DEPLOY KEY"
+        }, 11, muted, strong).apply { letterSpacing = 0.08f })
         val empty = selected.isEmpty()
         val title = when {
             !empty -> selected
@@ -376,7 +384,7 @@ class MainActivity : Activity() {
         val toggle = button(title) {}.apply {
             setOnClickListener { chooseRepository(this) }
             contentDescription = if (empty) title else "Repository: $selected. Choose repository"
-            textSize = 20f
+            textSize = 18f
             text = trailingIcon(title, if (empty) Icon.RIGHT else Icon.DOWN, ink)
             gravity = Gravity.START or Gravity.CENTER_VERTICAL
             setPadding(0, dp(4), 0, dp(4))
@@ -888,6 +896,8 @@ class MainActivity : Activity() {
         val more = column().apply { visibility = View.GONE }
         page.addView(link("More actions", Icon.BRANCH) {
             more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
+            more.alpha = 0f
+            more.animate().alpha(1f).setDuration(160).start()
         }, gap(16))
         page.addView(more, gap())
         more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
