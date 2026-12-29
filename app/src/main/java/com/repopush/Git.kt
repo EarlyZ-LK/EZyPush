@@ -15,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.revwalk.RevCommit
 import org.eclipse.jgit.treewalk.CanonicalTreeParser
+import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.transport.RemoteRefUpdate
 import org.eclipse.jgit.transport.SshTransport
 import org.eclipse.jgit.transport.UsernamePasswordCredentialsProvider
@@ -249,6 +250,62 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                 }.joinToString("\n")
             }
         }
+    }
+
+    class Commit(val id: String, val title: String)
+
+    fun history(wanted: String?): List<Commit> = sync(wanted).use { git ->
+        if (git.repository.resolve("HEAD") == null) return@use emptyList<Commit>()
+        val date = java.text.DateFormat.getDateTimeInstance(3, 3)
+        git.log().setMaxCount(50).call().map {
+            Commit(it.name, "${it.shortMessage}\n${it.name.take(7)} · ${it.authorIdent.name} · ${date.format(it.authorIdent.getWhen())}")
+        }
+    }
+
+    /** Changed files of one commit, compared with its first parent. */
+    fun commitChanges(wanted: String?, id: String): String = sync(wanted, fetch = false).use { git ->
+        val repo = git.repository
+        org.eclipse.jgit.revwalk.RevWalk(repo).use { walk ->
+            val commit = walk.parseCommit(repo.resolve(id))
+            val message = commit.fullMessage.trim()
+            repo.newObjectReader().use { reader ->
+                val tree = CanonicalTreeParser(null, reader, repo.resolve("$id^{tree}"))
+                val parent = if (commit.parentCount > 0) commit.getParent(0) else null
+                message + "\n" + changes(git, parent, tree)
+            }
+        }
+    }
+
+    /** Creates, renames (to != null and delete) or deletes a branch on GitHub. */
+    fun editBranch(wanted: String?, from: String, to: String?, delete: Boolean): String {
+        sync(wanted).use { git ->
+            val repo = git.repository
+            if (delete) {
+                // The local copy is rebuilt afterwards, so refuse if that would lose commits
+                val remotes = repo.refDatabase.getRefsByPrefix("refs/remotes/origin/").mapNotNull { it.objectId }
+                for (local in repo.refDatabase.getRefsByPrefix("refs/heads/")) {
+                    val log = git.log().add(local.objectId)
+                    remotes.forEach { log.not(it) }
+                    check(!log.call().iterator().hasNext()) {
+                        "Push or discard the local commits on ${local.name.removePrefix("refs/heads/")} first."
+                    }
+                }
+            }
+            val specs = mutableListOf<RefSpec>()
+            if (to != null) {
+                check(org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/$to")) { "That branch name is not allowed." }
+                check(repo.resolve("refs/remotes/origin/$to") == null) { "Branch $to already exists." }
+                check(repo.resolve("refs/remotes/origin/$from") != null) { "Branch $from is not on GitHub." }
+                specs.add(RefSpec("refs/remotes/origin/$from:refs/heads/$to"))
+            }
+            if (delete) specs.add(RefSpec(":refs/heads/$from"))
+            // Atomic, so a rename never stops half way
+            val push = git.push().setTransportConfigCallback(auth).setRefSpecs(specs).setAtomic(specs.size > 1)
+            for (result in push.call()) for (u in result.remoteUpdates)
+                check(u.status == RemoteRefUpdate.Status.OK) { "GitHub refused: ${u.status} ${u.message ?: ""}" }
+        }
+        if (delete) work.deleteRecursively()
+        return if (!delete) "Created $to." else if (to != null) "Renamed $from to $to." else "Deleted $from."
     }
 
     private fun send(git: Git): String {

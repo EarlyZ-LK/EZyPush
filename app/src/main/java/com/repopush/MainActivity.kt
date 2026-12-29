@@ -541,6 +541,78 @@ class MainActivity : Activity() {
         return false
     }
 
+    private fun showHistory() {
+        onRepo("Loading history…") { repo, target ->
+            val commits = repo.history(target)
+            check(commits.isNotEmpty()) { "No commits yet." }
+            postResult {
+                with(ui) {
+                    dialog("Commit history")
+                        .setItems(commits.map { it.title }.toTypedArray()) { _, i ->
+                            perform("Loading commit…") {
+                                val result = repo.commitChanges(target, commits[i].id)
+                                postResult { showPreview(result) }
+                                "Commit loaded."
+                            }
+                        }.setNegativeButton("Close", null).present()
+                }
+            }
+            "Latest ${commits.size} commits."
+        }
+    }
+
+    private fun manageBranches() {
+        onRepo("Loading branches…") { repo, target ->
+            val names = repo.branches()
+            check(names.isNotEmpty()) { "Make the first commit before managing branches." }
+            postResult {
+                with(ui) {
+                    dialog("Manage branches")
+                        .setItems(names.toTypedArray()) { _, i -> branchActions(repo, target, names[i]) }
+                        .setNegativeButton("Close", null).present()
+                }
+            }
+            "${names.size} branch(es)."
+        }
+    }
+
+    private fun branchActions(repo: Repo, target: String?, name: String): Unit = with(ui) {
+        dialog(name).setItems(arrayOf("New branch from this", "Rename", "Delete")) { _, i ->
+            if (i == 2) {
+                dialog("Delete $name?")
+                    .setMessage("Deletes the branch on GitHub. Commits that are only on this branch may be lost.")
+                    .setPositiveButton("Delete") { _, _ -> changeBranch(repo, target, name, null, true) }
+                    .setNegativeButton("Cancel", null).present(destructive = true)
+            } else {
+                val field = input("branch-name", code = true)
+                val form = column()
+                formField(form, if (i == 0) "New branch name" else "New name", field, 0)
+                dialog(if (i == 0) "New branch from $name" else "Rename $name").apply {
+                    if (i == 1) setMessage("Open pull requests for this branch will close.")
+                }.setView(scrolling(form))
+                    .setPositiveButton("Save") { _, _ ->
+                        val new = field.text.toString().trim()
+                        if (new.isNotEmpty()) changeBranch(repo, target, name, new, i == 1)
+                    }.setNegativeButton("Cancel", null).present()
+            }
+        }.present()
+    }
+
+    private fun changeBranch(repo: Repo, target: String?, from: String, to: String?, delete: Boolean) {
+        val name = selected
+        perform("Updating branches…") {
+            val done = repo.editBranch(target, from, to, delete)
+            postResult {
+                val key = "branch:$name"
+                // Switch to a new or renamed branch; forget a deleted one
+                if (to != null && (!delete || target == from)) prefs.edit().putString(key, to).apply()
+                else if (delete && target == from) prefs.edit().remove(key).apply()
+                refreshTargets()
+            }
+            done
+        }
+    }
+
     private fun browseFolders() {
         onRepo("Reading folders…") { repo, branch ->
             repo.cloneLocal(branch)
@@ -769,6 +841,8 @@ class MainActivity : Activity() {
         }, gap(16))
         page.addView(more, gap())
         more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
+        more.addView(link("Commit history", Icon.COMMIT) { showHistory() }, gap(8))
+        more.addView(link("Manage branches", Icon.BRANCH) { manageBranches() }, gap(8))
         more.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
         more.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
             if (!hasTarget()) return@link
