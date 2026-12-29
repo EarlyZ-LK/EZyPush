@@ -81,7 +81,9 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     private fun sync(wanted: String?, fetch: Boolean = true): Git {
         prepare()
         if (!File(work, ".git/config").exists()) {
-            work.deleteRecursively()
+            check(!work.exists() || work.listFiles().isNullOrEmpty()) {
+                "The local repository folder contains files but is not a Git checkout. Move them before cloning."
+            }
             Git.cloneRepository().setURI(url)
                 .setDirectory(work).setTransportConfigCallback(auth).call().close()
         }
@@ -94,23 +96,24 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             }
             if (fetch) git.fetch().setTransportConfigCallback(auth).setRemoveDeletedRefs(true).call()
             if (wanted != null && wanted != git.repository.branch) {
-                checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) { "Branch $wanted is not on GitHub. Choose another." }
-                git.reset().setMode(ResetCommand.ResetType.HARD).call()
-                git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
-                git.checkout().setName(wanted)
-                    .setCreateBranch(git.repository.findRef("refs/heads/$wanted") == null)
-                    .setStartPoint("origin/$wanted").call()
+                checkNotNull(git.repository.resolve("refs/remotes/origin/$wanted")) {
+                    "Branch $wanted is not on GitHub. Choose another."
+                }
+                check(git.status().call().isClean) {
+                    "Uncommitted file changes are present. Commit them before switching branches."
+                }
+                val localExists = git.repository.findRef("refs/heads/$wanted") != null
+                val checkout = git.checkout().setName(wanted)
+                if (!localExists) checkout.setCreateBranch(true).setStartPoint("origin/$wanted")
+                checkout.call()
             }
-            // Follow GitHub only when there are no unpushed local commits to lose
+            // Fast-forward a clean local branch, but never overwrite uncommitted files or commits.
             val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}")
-            if (git.repository.resolve("HEAD") != null || remote != null) {
-                val reset = git.reset().setMode(ResetCommand.ResetType.HARD)
-                if (remote != null && unpushed(git).isEmpty()) reset.setRef(remote.name)
-                reset.call()
-                git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
-            } else {
-                work.listFiles()?.filter { it.name != ".git" }?.forEach { it.deleteRecursively() }
-                File(git.repository.directory, "index").delete()
+            check(git.status().call().isClean) {
+                "Uncommitted file changes are present. Commit them before syncing."
+            }
+            if (remote != null && unpushed(git).isEmpty()) {
+                git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name).call()
             }
         } catch (e: Throwable) {
             git.close()
@@ -123,17 +126,25 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         commits.joinToString("\n") { "${it.name.take(7)} ${it.shortMessage} (${it.authorIdent.name})" }
 
     fun pull(wanted: String?): String {
-        val before = if (!File(work, ".git/config").exists()) null else Git.open(work).use {
-            it.repository.resolve("refs/remotes/origin/${wanted ?: it.repository.branch}")
+        val branch = wanted ?: if (File(work, ".git/config").exists())
+            Git.open(work).use { it.repository.branch } else null
+        val before = if (branch == null || !File(work, ".git/config").exists()) null else Git.open(work).use {
+            it.repository.resolve("refs/heads/$branch")
         }
         sync(wanted).use { git ->
             val head = git.repository.resolve("HEAD") ?: return "The repository is empty."
-            val log = git.log().add(head).setMaxCount(30)
-            if (before != null) log.not(before)
-            val found = lines(log.call())
-            val title = if (before == null) "Latest commits" else "New commits"
+            val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}")
+            val comparison = branchCommits(git, before ?: head, remote)
+            val incoming = lines(comparison.incoming.take(30)).ifEmpty { "none" }
+            val outgoing = lines(comparison.outgoing.take(30)).ifEmpty { "none" }
+            val merge = if (comparison.incoming.isNotEmpty() && comparison.outgoing.isNotEmpty())
+                "Yes — local and remote branches have diverged."
+            else if (comparison.incoming.isNotEmpty()) "No — incoming commits were fast-forwarded."
+            else "No."
             return "Branch ${git.repository.branch}\n" +
-                if (found.isEmpty()) "Already up to date." else "$title (up to 30):\n$found"
+                "Incoming changes (${comparison.incoming.size}):\n$incoming\n\n" +
+                "Outgoing changes (${comparison.outgoing.size}):\n$outgoing\n\n" +
+                "Merge required: $merge"
         }
     }
 
@@ -159,20 +170,92 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     }
 
     /** Applies the changes to the local copy, lists them, then undoes them. */
-    fun preview(wanted: String?, apply: (File) -> Unit): String {
+    fun preview(wanted: String?, paths: List<String>, apply: (File) -> Unit): String {
         sync(wanted).use { git ->
             val branch = git.repository.branch
+            val backupRoot = java.nio.file.Files.createTempDirectory(
+                work.parentFile.toPath(), ".preview-"
+            ).toFile()
+            val snapshots = linkedMapOf<String, Pair<File, File?>>()
+            val base = work.canonicalPath + File.separator
+            var failure: Throwable? = null
             try {
+                paths.forEachIndexed { index, path ->
+                    val file = File(work, path).canonicalFile
+                    val relative = file.path.removePrefix(base)
+                    require(file.path.startsWith(base) &&
+                        relative.split(File.separatorChar).none { it.equals(".git", true) }) {
+                        "Bad path: $path"
+                    }
+                    if (file.path !in snapshots) {
+                        val backup = if (file.exists()) {
+                            check(file.isFile) { "$path is not a file." }
+                            File(backupRoot, index.toString()).also {
+                                check(file.renameTo(it)) { "Could not safely preview $path." }
+                            }
+                        } else null
+                        snapshots[file.path] = file to backup
+                    }
+                }
                 apply(work)
                 git.add().addFilepattern(".").call()
-                val files = changes(git, git.repository.resolve("HEAD"),
-                    DirCacheIterator(git.repository.readDirCache()))
-                return "Branch $branch. Tap a file to see its changes.\n" + files.ifEmpty { "Nothing would change." }
+                git.add().setUpdate(true).addFilepattern(".").call()
+                val repo = git.repository
+                val remote = repo.resolve("refs/remotes/origin/$branch")
+                val head = repo.resolve("HEAD")
+                val additionalCommit = if (git.status().call().isClean) 0 else 1
+                val outgoing = branchCommits(git, head, remote).outgoing
+                val count = reviewedCommitCount(outgoing.size, additionalCommit > 0)
+                val files = changes(git, remote, DirCacheIterator(repo.readDirCache()))
+                val incoming = branchCommits(git, head, remote).incoming
+                return "Destination: $branch\n" +
+                    "${pushActionLabel(count, branch)}\n" +
+                    "Outgoing commits: $count\n" +
+                    "Incoming commits: ${incoming.size}\n\n" +
+                    "Commits to publish:\n${lines(outgoing).ifEmpty { "New changes will create one commit." }}\n\n" +
+                    "Affected files:\n${files.ifEmpty { "No file differences." }}\n\n" +
+                    "Tap a file to see its changes."
+            } catch (error: Throwable) {
+                failure = error
+                throw error
             } finally {
-                if (git.repository.resolve("HEAD") == null) work.deleteRecursively()
-                else {
-                    git.reset().setMode(ResetCommand.ResetType.HARD).call()
-                    git.clean().setForce(true).setCleanDirectories(true).setIgnore(false).call()
+                var restoreError: Throwable? = null
+                fun remember(error: Throwable) {
+                    if (restoreError == null) restoreError = error else restoreError!!.addSuppressed(error)
+                }
+                try {
+                    if (git.repository.resolve("HEAD") == null) File(git.repository.directory, "index").delete()
+                    else git.reset().setMode(ResetCommand.ResetType.HARD).call()
+                } catch (error: Throwable) {
+                    remember(error)
+                }
+                snapshots.values.forEach { (file, backup) ->
+                    try {
+                        if (file.exists()) check(file.delete()) { "Could not clean preview file ${file.path}." }
+                        if (backup != null) check(backup.renameTo(file)) {
+                            "Could not restore ${file.path} after preview."
+                        }
+                        var parent = file.parentFile
+                        while (parent != work && parent.exists() && parent.list().isNullOrEmpty()) {
+                            parent.delete()
+                            parent = parent.parentFile
+                        }
+                    } catch (error: Throwable) {
+                        remember(error)
+                    }
+                }
+                try {
+                    if (backupRoot.list().isNullOrEmpty())
+                        check(backupRoot.delete()) { "Could not remove temporary preview data." }
+                } catch (error: Throwable) {
+                    remember(error)
+                }
+                if (restoreError != null) {
+                    val recovery = IllegalStateException(
+                        "Could not restore preview inputs. Recovery copies remain at ${backupRoot.path}.",
+                        restoreError
+                    )
+                    if (failure != null) failure.addSuppressed(recovery) else throw recovery
                 }
             }
         }
@@ -202,7 +285,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             val fetched = File(work, ".git/FETCH_HEAD")
             val time = if (!fetched.exists()) "not yet"
                 else java.text.DateFormat.getDateTimeInstance(3, 3).format(java.util.Date(fetched.lastModified()))
-            "${git.repository.branch}\n${unpushed(git).size} commits ahead · ${behind(git)} behind\nLast fetched: $time"
+            "Checked out: ${git.repository.branch}\n${unpushed(git).size} commits ahead · ${behind(git)} behind\nLast fetched: $time"
         }
     }
 
@@ -220,12 +303,18 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         val repo = git.repository
         val remote = repo.resolve("refs/remotes/origin/${repo.branch}")
         val head = repo.resolve("HEAD") ?: return@use "Nothing committed yet."
+        val comparison = branchCommits(git, head, remote)
         val files = repo.newObjectReader().use { reader ->
             changes(git, remote, CanonicalTreeParser(null, reader, repo.resolve(head.name + "^{tree}")))
         }
-        val warning = if (behind(git) > 0 && unpushed(git).isNotEmpty())
-            "\nGitHub has newer commits, so a push will be rejected." else ""
-        summary(git) + warning + "\n" + lines(unpushed(git)) + "\n" + files.ifEmpty { "No file differences." }
+        val merge = comparison.incoming.isNotEmpty() && comparison.outgoing.isNotEmpty()
+        "Destination: ${repo.branch}\n" +
+            "Outgoing commits: ${comparison.outgoing.size}\n" +
+            "Incoming commits: ${comparison.incoming.size}\n" +
+            "Merge required: ${if (merge) "Yes — branches have diverged." else "No."}\n\n" +
+            "Outgoing commits:\n${lines(comparison.outgoing).ifEmpty { "none" }}\n\n" +
+            "Incoming commits:\n${lines(comparison.incoming).ifEmpty { "none" }}\n\n" +
+            "Affected files:\n${files.ifEmpty { "No file differences." }}"
     }
 
     /** Lists what differs from the old commit and keeps each file's patch for viewing. */
@@ -381,18 +470,78 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     }
 
     fun push(wanted: String?): String = sync(wanted).use { git ->
-        if (unpushed(git).isEmpty()) "Nothing to push." else send(git)
+        if (unpushed(git).isEmpty()) "Nothing to push." else sendAfterCommit(git)
     }
 
-    fun discard(wanted: String?): String {
-        var empty = false
-        sync(wanted).use { git ->
-            val remote = git.repository.resolve("refs/remotes/origin/${git.repository.branch}")
-            if (remote == null) empty = true
-            else git.reset().setMode(ResetCommand.ResetType.HARD).setRef(remote.name).call()
+    private fun sendAfterCommit(git: Git, commit: RevCommit? = null): String = try {
+        send(git) + (commit?.let { " (${it.name.take(7)})" } ?: "")
+    } catch (error: Exception) {
+        val detail = error.message ?: error.javaClass.simpleName
+        val rejected = detail.contains("NONFASTFORWARD", true) ||
+            detail.contains("non-fast-forward", true)
+        throw IllegalStateException(pushFailureMessage(detail, rejected), error)
+    }
+
+    data class DiscardPlan(
+        val branch: String,
+        val checkedOutBranch: String,
+        val localId: String?,
+        val remoteId: String,
+        val commits: List<String>,
+        val files: List<String>
+    )
+
+    fun prepareDiscard(wanted: String?): DiscardPlan {
+        prepare()
+        check(File(work, ".git/config").exists()) { "No local repository is available to discard from." }
+        Git.open(work).use { git ->
+            git.fetch().setTransportConfigCallback(auth).setRemoveDeletedRefs(true).call()
+            val branch = wanted ?: git.repository.branch
+            val remote = requireRemoteBranch(
+                git.repository.resolve("refs/remotes/origin/$branch"), branch
+            )
+            val local = git.repository.resolve("refs/heads/$branch")
+            if (local == null) {
+                return DiscardPlan(branch, git.repository.branch, null, remote.name, emptyList(), emptyList())
+            }
+            if (git.repository.branch == branch) {
+                check(git.status().call().isClean) {
+                    "Uncommitted file changes are present. Commit or remove them before discarding commits."
+                }
+            }
+            val commits = branchCommits(git, local, remote).outgoing
+            val files = git.repository.newObjectReader().use { reader ->
+                changes(git, remote, CanonicalTreeParser(
+                    null, reader, git.repository.resolve(local.name + "^{tree}")
+                )).lineSequence().filter { it.isNotBlank() }.toList()
+            }
+            return DiscardPlan(
+                branch, git.repository.branch, local.name, remote.name,
+                commits.map { "${it.name.take(7)} ${it.shortMessage} (${it.authorIdent.name})" },
+                files
+            )
         }
-        if (empty) work.deleteRecursively()
-        return "Local commits discarded."
+    }
+
+    fun discard(plan: DiscardPlan): String {
+        prepare()
+        check(File(work, ".git/config").exists()) { "No local repository is available to discard from." }
+        Git.open(work).use { git ->
+            git.fetch().setTransportConfigCallback(auth).setRemoveDeletedRefs(true).call()
+            val remote = requireRemoteBranch(
+                git.repository.resolve("refs/remotes/origin/${plan.branch}"), plan.branch
+            )
+            check(remote.name == plan.remoteId) {
+                "GitHub’s branch changed after review. Review the discard again before continuing."
+            }
+            val local = git.repository.resolve("refs/heads/${plan.branch}")
+            check(local?.name == plan.localId) {
+                "The local branch changed after review. Review the discard again before continuing."
+            }
+            if (local == null || local.name == remote.name) return "No local commits to discard."
+            discardBranchCommits(git, plan.branch, remote)
+            return "Discarded ${plan.commits.size} local commit(s) from ${plan.branch}. Other branches were preserved."
+        }
     }
 
     fun commitAndPush(message: String, author: String, email: String, wanted: String?, push: Boolean,
@@ -401,11 +550,17 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             apply(work)
             git.add().addFilepattern(".").call()
             git.add().setUpdate(true).addFilepattern(".").call() // stages deletions
-            if (git.status().call().isClean) return "Nothing changed, so nothing to commit."
+            val changed = !git.status().call().isClean
+            val existing = unpushed(git)
+            when (commitAction(changed, push, existing.size)) {
+                CommitAction.NO_CHANGES -> return "Nothing changed, so nothing to commit."
+                CommitAction.PUSH_EXISTING -> return sendAfterCommit(git)
+                CommitAction.CREATE_COMMIT -> Unit
+            }
             val commit = git.commit().setMessage(message).setAuthor(author, email)
                 .setCommitter(author, email).call()
-            return if (push) send(git) + " (${commit.name.take(7)})"
-            else "Committed ${commit.name.take(7)} locally. " + summary(git)
+            if (!push) return "Committed ${commit.name.take(7)} locally. " + summary(git)
+            return sendAfterCommit(git, commit)
         }
     }
 }

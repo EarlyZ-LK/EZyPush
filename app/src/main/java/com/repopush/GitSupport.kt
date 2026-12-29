@@ -1,0 +1,72 @@
+package com.repopush
+
+import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.lib.ObjectId
+import org.eclipse.jgit.lib.RefUpdate
+import org.eclipse.jgit.revwalk.RevCommit
+
+internal data class BranchCommits(
+    val incoming: List<RevCommit>,
+    val outgoing: List<RevCommit>
+)
+
+internal enum class CommitAction { CREATE_COMMIT, PUSH_EXISTING, NO_CHANGES }
+
+internal fun commitAction(hasChanges: Boolean, push: Boolean, existingCommitCount: Int): CommitAction =
+    when {
+        hasChanges -> CommitAction.CREATE_COMMIT
+        push && existingCommitCount > 0 -> CommitAction.PUSH_EXISTING
+        else -> CommitAction.NO_CHANGES
+    }
+
+internal fun reviewedCommitCount(existingCommitCount: Int, hasChanges: Boolean): Int =
+    existingCommitCount + if (hasChanges) 1 else 0
+
+internal fun branchCommits(git: Git, local: ObjectId?, remote: ObjectId?): BranchCommits {
+    fun reachable(start: ObjectId?, exclude: ObjectId?): List<RevCommit> {
+        if (start == null) return emptyList()
+        val log = git.log().add(start)
+        if (exclude != null) log.not(exclude)
+        return log.call().toList()
+    }
+
+    return BranchCommits(
+        incoming = reachable(remote, local),
+        outgoing = reachable(local, remote)
+    )
+}
+
+internal fun requireRemoteBranch(remote: ObjectId?, branch: String): ObjectId =
+    checkNotNull(remote) { "Remote branch $branch is missing. Nothing was discarded." }
+
+internal fun discardBranchCommits(git: Git, branch: String, remote: ObjectId) {
+    val localRef = "refs/heads/$branch"
+    check(git.repository.findRef(localRef) != null) { "Local branch $branch is not available." }
+    if (git.repository.branch == branch) {
+        check(git.status().call().isClean) {
+            "Uncommitted file changes are present. Commit or remove them before discarding commits."
+        }
+        git.reset().setMode(org.eclipse.jgit.api.ResetCommand.ResetType.HARD)
+            .setRef(remote.name).call()
+        return
+    }
+
+    val update = git.repository.updateRef(localRef).apply {
+        setNewObjectId(remote)
+        setForceUpdate(true)
+    }
+    check(update.update() in setOf(
+        RefUpdate.Result.NEW, RefUpdate.Result.FORCED, RefUpdate.Result.FAST_FORWARD,
+        RefUpdate.Result.NO_CHANGE
+    )) { "Could not update local branch $branch: ${update.result}" }
+}
+
+internal fun pushActionLabel(commitCount: Int, branch: String): String {
+    val noun = if (commitCount == 1) "commit" else "commits"
+    return "Push $commitCount $noun to $branch"
+}
+
+internal fun pushFailureMessage(detail: String, nonFastForward: Boolean): String =
+    if (nonFastForward)
+        "Committed locally. Push failed because the remote contains newer changes. $detail"
+    else "Committed locally. Push failed: $detail"
