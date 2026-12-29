@@ -104,6 +104,7 @@ class MainActivity : Activity() {
         state?.getString("status")?.takeUnless { it == "Ready" }?.let {
             notifyUser(it, state.getBoolean("failed"))
         }
+        if (state == null) showLoading()
         if (state == null && !prefs.getBoolean("guided", false)) showGuide()
         if (state == null) checkOnLaunch()
         // Signed in before pictures were added: fetch it once
@@ -111,6 +112,32 @@ class MainActivity : Activity() {
             runCatching { github.refresh() }
             postResult { showAuthor() }
         }
+    }
+
+    /** Branded cover shown on a fresh start, then faded away. */
+    private fun showLoading() = with(ui) {
+        val cover = column().apply {
+            gravity = Gravity.CENTER
+            setBackgroundColor(canvas)
+            isClickable = true // nothing underneath can be tapped yet
+        }
+        val logo = android.widget.ImageView(this@MainActivity).apply {
+            setImageResource(applicationInfo.icon)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        cover.addView(logo, LinearLayout.LayoutParams(dp(96), dp(96)))
+        cover.addView(heading("EZyPush", 26), gap(16, -2))
+        cover.addView(android.widget.ProgressBar(this@MainActivity).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(green)
+            contentDescription = "Loading"
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { topMargin = dp(28) })
+        addContentView(cover, android.view.ViewGroup.LayoutParams(-1, -1))
+        cover.postDelayed({
+            cover.animate().alpha(0f).setDuration(200).withEndAction {
+                (cover.parent as? android.view.ViewGroup)?.removeView(cover)
+            }.start()
+        }, 700)
+        Unit
     }
 
     private fun makeShell() = with(ui) {
