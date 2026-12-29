@@ -5,7 +5,6 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import org.json.JSONObject
-import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -42,7 +41,7 @@ class GitHub(context: Context) {
     }
 
     /** Waits until the code is entered on GitHub. Returns false if cancelled. */
-    fun await(code: Code, cancelled: () -> Boolean): Boolean {
+    fun await(code: Code, cancelled: () -> Boolean, report: (String) -> Unit): Boolean {
         var interval = code.interval
         while (System.currentTimeMillis() < code.expires) {
             Thread.sleep(interval * 1000L)
@@ -50,8 +49,10 @@ class GitHub(context: Context) {
             val r = try {
                 post("oauth/access_token", "client_id" to clientId, "device_code" to code.device,
                     "grant_type" to "urn:ietf:params:oauth:grant-type:device_code")
-            } catch (e: IOException) {
-                continue // Android may pause the network while the browser is open
+            } catch (e: Exception) {
+                // Paused network or a GitHub server error: say so and keep trying
+                report("Can’t reach GitHub, retrying… (${e.message ?: e.javaClass.simpleName})")
+                continue
             }
             if (cancelled()) return false
             if (r.has("access_token")) {
@@ -59,7 +60,7 @@ class GitHub(context: Context) {
                 return true
             }
             when (r.optString("error")) {
-                "authorization_pending" -> {}
+                "authorization_pending" -> report("Waiting for approval on GitHub…")
                 "slow_down" -> interval = r.optInt("interval", interval + 5)
                 else -> error(problem(r))
             }
@@ -130,6 +131,8 @@ class GitHub(context: Context) {
         val body = form.joinToString("&") { it.first + "=" + URLEncoder.encode(it.second, "UTF-8") }
         return send("https://github.com/login/$path") {
             requestMethod = "POST"
+            connectTimeout = 10_000 // a stalled poll must not hold up sign-in
+            readTimeout = 10_000
             doOutput = true
             outputStream.use { it.write(body.toByteArray()) }
         }

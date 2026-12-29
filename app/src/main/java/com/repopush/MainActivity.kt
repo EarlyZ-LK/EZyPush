@@ -921,6 +921,8 @@ class MainActivity : Activity() {
             setTextIsSelectable(true)
         }, gap(8))
         body.addView(label("Open GitHub, enter this code, then come back here.", 14, muted), gap(12))
+        val state = label("Waiting for approval on GitHub…", 13, gold)
+        body.addView(state, gap(12))
         val modal = dialog("Sign in with GitHub").setView(scrolling(body))
             .setPositiveButton("Copy & open", null).setNegativeButton("Cancel", null).present()
         modal.setCanceledOnTouchOutside(false)
@@ -934,18 +936,41 @@ class MainActivity : Activity() {
         }
         // A separate flag per attempt, so an old worker can never close a newer dialog.
         thread {
-            val result = runCatching { github.await(code) { cancelled || isDestroyed } }
-            val loaded = if (result.getOrNull() == true) runCatching { github.refresh() } else null
+            val result = runCatching {
+                github.await(code, { cancelled || isDestroyed }) { text -> postResult { state.text = text } }
+            }
             postResult {
                 if (result.getOrNull() == false) return@postResult
+                // Close as soon as GitHub accepts; repositories load afterwards
                 if (modal.isShowing) modal.dismiss()
                 refreshRepos()
-                val error = result.exceptionOrNull() ?: loaded?.exceptionOrNull()
+                val error = result.exceptionOrNull()
                 if (error != null) notifyUser("Failed: ${error.message}", true)
-                else notifyUser(if (github.repos.isEmpty()) "Signed in. Now choose repository access."
-                    else "Signed in. Tap Add from GitHub.")
+                else finishSignIn()
             }
         }
+    }
+
+    private fun finishSignIn() {
+        perform("Signed in. Loading your repositories…") {
+            val all = github.refresh()
+            postResult {
+                refreshRepos()
+                if (all.isEmpty()) askForAccess()
+            }
+            if (all.isEmpty()) "Signed in. Now choose repository access."
+            else "Signed in as ${github.login}. Open Repos and tap Add from GitHub."
+        }
+    }
+
+    /** A new account has not allowed the GitHub App to see any repository yet. */
+    private fun askForAccess() = with(ui) {
+        dialog("One more step")
+            .setMessage("Choose which repositories EZyPush may use. After saving on GitHub, come back and tap Add from GitHub on Repos.")
+            .setPositiveButton("Choose access") { _, _ ->
+                showPage(Page.REPOS)
+                manageAccess()
+            }.setNegativeButton("Later", null).present()
     }
 
     private fun loadGitHubRepos() {
