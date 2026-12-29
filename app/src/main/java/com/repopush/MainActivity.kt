@@ -498,26 +498,13 @@ class MainActivity : Activity() {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(10), dp(10), dp(10))
         }
-        destination.addView(label(withIcon(Icon.FOLDER, "Folder", muted), 15, ink, strong).apply {
-            labelFor = folder.id
+        destination.addView(button("Folder") { browseFolders() }.apply {
+            text = withIcon(Icon.FOLDER, "Folder", blue)
+            contentDescription = "Browse repository folders"
+            setPadding(0, 0, dp(8), 0)
         })
         destination.addView(folder, weight(8))
         page.addView(destination, gap(12))
-        val crumb = button("", blue) { browseFolders() }.apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            textSize = 13f
-        }
-        fun showCrumb() {
-            val parts = folder.text.toString().split('/').filter { it.isNotBlank() }
-            crumb.text = (listOf("Repository") + parts).joinToString(" › ") + "   (browse)"
-        }
-        folder.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: android.text.Editable?) = showCrumb()
-        })
-        showCrumb()
-        page.addView(crumb, gap(4))
         chosen = column()
         page.addView(chosen, gap())
         strip = CheckBox(this@MainActivity).apply {
