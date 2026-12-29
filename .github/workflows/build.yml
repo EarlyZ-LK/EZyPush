@@ -34,15 +34,6 @@ jobs:
       - run: gradle assembleDebug
       - uses: actions/upload-artifact@v7
         with: { name: EZyPush-apk, path: app/build/outputs/apk/debug/*.apk }
-      - name: Publish to apk branch
-        if: github.ref_type == 'branch'
-        run: |
-          mkdir out
-          cp app/build/outputs/apk/debug/app-debug.apk out/RepoPush.apk
-          echo $((GITHUB_RUN_NUMBER + 100)) > out/version.txt
-          cd out && git init -q && git checkout -qb apk && git add .
-          git -c user.name=ci -c user.email=ci@localhost commit -qm apk
-          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" apk
       - name: Create release
         if: github.ref_type == 'tag' || inputs.release != ''
         env:
