@@ -37,7 +37,3 @@ A build signed with your own key cannot install over one signed with another key
 - Removing a repository deletes its local copy, deploy key and unpushed commits from the phone. GitHub is not changed.
 - Uninstalling clears your sign-in, keys and local copies.
 - The first push clones the full repository, so large repos take longer.
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).

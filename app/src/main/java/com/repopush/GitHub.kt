@@ -17,6 +17,7 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** GitHub App user sign-in with the device flow. Call network methods off the main thread. */
 class GitHub(context: Context) {
+    val avatar = java.io.File(context.filesDir, "avatar")
     private val prefs = context.getSharedPreferences("github", Context.MODE_PRIVATE)
 
     class Code(val device: String, val user: String, val url: String, val interval: Int, val expires: Long)
@@ -84,7 +85,16 @@ class GitHub(context: Context) {
 
     /** Reloads the account name and the repositories the GitHub App is installed on. */
     fun refresh(): List<String> {
-        val name = get("user").getString("login")
+        val user = get("user")
+        val name = user.getString("login")
+        // The picture is optional, so a failed download never breaks sign-in
+        runCatching {
+            val c = URL(user.getString("avatar_url") + "&s=192").openConnection()
+            c.connectTimeout = 10_000
+            c.readTimeout = 10_000
+            val bytes = c.getInputStream().use { it.readBytes() }
+            avatar.writeBytes(bytes)
+        }
         val found = mutableSetOf<String>()
         val installs = get("user/installations?per_page=100").getJSONArray("installations")
         for (i in 0 until installs.length()) {
@@ -101,6 +111,7 @@ class GitHub(context: Context) {
     }
 
     fun signOut() {
+        avatar.delete()
         prefs.edit().remove("access").remove("refresh").remove("expires").remove("login").remove("repos").apply()
     }
 

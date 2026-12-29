@@ -8,7 +8,11 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.content.res.Configuration
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.BitmapDrawable
+import android.view.ViewOutlineProvider
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -100,6 +104,11 @@ class MainActivity : Activity() {
             notifyUser(it, state.getBoolean("failed"))
         }
         if (state == null && !prefs.getBoolean("guided", false)) showGuide()
+        // Signed in before pictures were added: fetch it once
+        if (github.signedIn && !github.avatar.exists()) thread {
+            runCatching { github.refresh() }
+            postResult { showAuthor() }
+        }
     }
 
     private fun makeShell() = with(ui) {
@@ -113,13 +122,13 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(dp(34), dp(34)))
         bar.addView(label("EZyPush", 21, ink, brand).apply { letterSpacing = -0.045f }, weight(10))
         bar.addView(iconButton(Icon.HELP, "How to use", muted) { showGuide() })
-        author = button("", green) { editAuthor() }.apply {
+        author = button("", green) { accountMenu() }.apply {
             contentDescription = "Set commit author"
             background = interactive(tint, radius = 28)
             minimumWidth = dp(48)
         }
         showAuthor()
-        bar.addView(author, gap(width = -2).apply { marginStart = dp(8) })
+        bar.addView(author, LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginStart = dp(8) })
         screen.addView(bar, gap())
         val body = column()
         pages.values.forEach { body.addView(it, gap()) }
@@ -559,19 +568,44 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showAuthor() = with(ui) {
+    private fun showAuthor(): Unit = with(ui) {
         val name = prefs.getString("author", "").orEmpty().trim()
-        if (name.isEmpty()) {
+        val photo = if (github.signedIn) BitmapFactory.decodeFile(github.avatar.path) else null
+        author.clipToOutline = true
+        author.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) = outline.setOval(0, 0, view.width, view.height)
+        }
+        author.background = if (photo != null) BitmapDrawable(resources, photo) else interactive(tint, radius = 28)
+        author.contentDescription = if (github.signedIn) "Account: ${github.login}" else "Account. Sign in"
+        if (photo != null) {
+            author.text = ""
+        } else if (name.isEmpty()) {
             author.typeface = icons
             author.text = Icon.USER.glyph
             author.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 21f)
-            author.contentDescription = "Set commit author"
         } else {
             author.typeface = strong
             author.textSize = 15f
             author.text = name.split(Regex("\\s+")).take(2).joinToString("") { it.take(1) }.uppercase()
-            author.contentDescription = "Commit author: $name. Edit"
         }
+    }
+
+    private fun accountMenu() = with(ui) {
+        val signed = github.signedIn
+        val items = arrayOf(if (signed) "Sign out" else "Sign in with GitHub", "Commit author")
+        dialog(if (signed) github.login.ifEmpty { "GitHub" } else "Account").setItems(items) { _, index ->
+            when {
+                index == 1 -> editAuthor()
+                signed -> signOut()
+                else -> signIn()
+            }
+        }.setNegativeButton("Cancel", null).present()
+    }
+
+    private fun signOut() {
+        github.signOut()
+        refreshRepos()
+        notifyUser("Signed out. To revoke access too, open GitHub Settings > Applications.")
     }
 
     private fun editAuthor() = with(ui) {
@@ -651,18 +685,54 @@ class MainActivity : Activity() {
     private fun browseFiles() {
         onRepo("Opening local files…") { repo, branch ->
             repo.cloneLocal(branch)
-            val files = repo.work.walkTopDown().onEnter { it.name != ".git" }.filter { it.isFile }
-                .map { it.relativeTo(repo.work).invariantSeparatorsPath }.sorted().toList()
-            check(files.isNotEmpty()) { "The local repository is empty." }
             postResult {
-                with(ui) {
-                    dialog("Local files").setItems(files.toTypedArray()) { _, index ->
-                        showFile(File(repo.work, files[index]), files[index])
-                    }.setNegativeButton("Close", null).present()
-                }
+                FileBrowser(this, ui, repo.name, repo.work, ::editFile, ::renameFile, ::removeFile).show()
             }
-            "${files.size} local file(s)"
+            "Files ready."
         }
+    }
+
+    private fun editFile(file: String, value: String) {
+        path.setText(file)
+        content.setText(value)
+        showEditor(true)
+        showChosen()
+        showPage(Page.COMMIT)
+        notifyUser("Edit the content, then commit.")
+    }
+
+    private fun renameFile(file: String) = with(ui) {
+        val form = column()
+        val to = input("folder/name", code = true).apply { setText(file) }
+        formField(form, "New path", to, 0)
+        dialog("Rename or move").setView(scrolling(form)).setPositiveButton("Next") { _, _ ->
+            val new = to.text.toString().trim().trim('/')
+            if (new.isNotEmpty() && new != file) commitChange("Rename $file to $new") { root ->
+                val from = target(root, file)
+                val dest = target(root, new)
+                check(from.isFile) { "$file is no longer there" }
+                check(!dest.exists()) { "$new already exists" }
+                check(from.renameTo(dest)) { "Could not rename $file" }
+            }
+        }.setNegativeButton("Cancel", null).present()
+    }
+
+    private fun removeFile(file: String) {
+        commitChange("Delete $file") { root ->
+            check(target(root, file).delete()) { "Could not delete $file" }
+        }
+    }
+
+    private fun commitChange(msg: String, apply: (File) -> Unit) = with(ui) {
+        fun run(push: Boolean) {
+            val who = prefs.getString("author", "").orEmpty().ifBlank { "EZyPush" }
+            val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
+            onRepo("Committing…") { repo, branch -> repo.commitAndPush(msg, who, mail, branch, push, apply) }
+        }
+        dialog(msg).setMessage("This is saved as a commit.")
+            .setPositiveButton("Commit & push") { _, _ -> run(true) }
+            .setNeutralButton("Commit locally") { _, _ -> run(false) }
+            .setNegativeButton("Cancel", null).present()
     }
 
     private fun compareBranch() {
@@ -731,6 +801,7 @@ class MainActivity : Activity() {
 
     private fun refreshRepos(): Unit = with(ui) {
         showAccount()
+        showAuthor()
         repoList.removeAllViews()
         val names = saved().sorted()
         if (names.isEmpty()) {
@@ -776,9 +847,7 @@ class MainActivity : Activity() {
             card.addView(action("Add from GitHub", Icon.PLUS, primary = true) { loadGitHubRepos() }, gap(12))
             card.addView(link("Choose repository access", Icon.KEY) { manageAccess() }, gap(8))
             card.addView(link("Sign out", Icon.CLOSE, danger) {
-                github.signOut()
-                refreshRepos()
-                notifyUser("Signed out. To revoke access too, open GitHub Settings > Applications.")
+                signOut()
             }, gap(8))
         } else {
             card.addView(action("Sign in with GitHub", Icon.USER, primary = true) { signIn() })
@@ -1131,22 +1200,6 @@ class MainActivity : Activity() {
             val path = listOf(dir, name.removePrefix(prefix)).filter { it.isNotEmpty() }.joinToString("/")
             target(root, path).outputStream().use { z.copyTo(it) }
         }
-    }
-
-    private fun showFile(file: File, name: String) {
-        val bytes = file.inputStream().use { input ->
-            val buffer = ByteArray(100_000)
-            var size = 0
-            while (size < buffer.size) {
-                val n = input.read(buffer, size, buffer.size - size)
-                if (n < 0) break
-                size += n
-            }
-            buffer.copyOf(size)
-        }
-        val value = if (bytes.contains(0.toByte())) "Binary file, ${file.length()} bytes"
-            else String(bytes) + if (file.length() > bytes.size) "\n[cut off]" else ""
-        showText(name, value, false)
     }
 
     /** Keeps writes inside the repo and away from .git */

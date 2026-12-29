@@ -290,6 +290,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         sync(wanted, fetch = push).use { git ->
             apply(work)
             git.add().addFilepattern(".").call()
+            git.add().setUpdate(true).addFilepattern(".").call() // stages deletions
             if (git.status().call().isClean) return "Nothing changed, so nothing to commit."
             val commit = git.commit().setMessage(message).setAuthor(author, email)
                 .setCommitter(author, email).call()
