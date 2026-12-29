@@ -327,6 +327,7 @@ class MainActivity : Activity() {
             selected = name
             picked = emptyList()
             zip = null
+            folder.text.clear()
             path.text.clear()
             content.text.clear()
             showChosen()
@@ -486,6 +487,21 @@ class MainActivity : Activity() {
         })
         destination.addView(folder, weight(8))
         page.addView(destination, gap(12))
+        val crumb = button("", blue) { browseFolders() }.apply {
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            textSize = 13f
+        }
+        fun showCrumb() {
+            val parts = folder.text.toString().split('/').filter { it.isNotBlank() }
+            crumb.text = (listOf("Repository") + parts).joinToString(" › ") + "   (browse)"
+        }
+        folder.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) = showCrumb()
+        })
+        showCrumb()
+        page.addView(crumb, gap(4))
         chosen = column()
         page.addView(chosen, gap())
         strip = CheckBox(this@MainActivity).apply {
@@ -523,6 +539,31 @@ class MainActivity : Activity() {
         message.requestFocus()
         notifyUser("Describe your changes first.", true)
         return false
+    }
+
+    private fun browseFolders() {
+        onRepo("Reading folders…") { repo, branch ->
+            repo.cloneLocal(branch)
+            postResult { pickFolder(repo.work, folder.text.toString().trim().trim('/')) }
+            "Choose a folder."
+        }
+    }
+
+    private fun pickFolder(root: File, wanted: String): Unit = with(ui) {
+        // Never follow a link that leads outside the repository
+        val base = root.canonicalPath + File.separator
+        fun inside(f: File) = f.isDirectory && f.canonicalPath.startsWith(base)
+        val current = if (wanted.isNotEmpty() && inside(File(root, wanted))) wanted else ""
+        val children = File(root, current).listFiles().orEmpty()
+            .filter { it.name != ".git" && inside(it) }.map { it.name }.sortedBy { it.lowercase() }
+        val up = if (current.isEmpty()) emptyList() else listOf("↑ Parent folder")
+        dialog(if (current.isEmpty()) "Repository root" else current.replace("/", " › "))
+            .setItems((up + children.map { "$it/" }).toTypedArray()) { _, i ->
+                pickFolder(root, if (i < up.size) current.substringBeforeLast('/', "")
+                    else listOf(current, children[i - up.size]).filter { it.isNotEmpty() }.joinToString("/"))
+            }
+            .setPositiveButton("Use this folder") { _, _ -> folder.setText(current) }
+            .setNegativeButton("Cancel", null).present()
     }
 
     private fun showActions() {
@@ -856,10 +897,11 @@ class MainActivity : Activity() {
         account = column()
         page.addView(account, gap())
         val form = card()
-        val input = input("owner/name", code = true).apply { id = 1008 }
+        val input = input("owner/name or URL", code = true).apply { id = 1008 }
         formField(form, "GitHub repository", input, 0)
         form.addView(action("Add repository", Icon.PLUS, primary = true) {
-            val name = input.text.toString().trim().removeSuffix(".git")
+            val name = input.text.toString().trim().substringAfter("github.com/").substringAfter("github.com:")
+                .trimEnd('/').removeSuffix(".git")
             if (!validRepo(name)) {
                 input.error = "Enter the repository as owner/name"
                 input.requestFocus()
@@ -872,7 +914,11 @@ class MainActivity : Activity() {
                 notifyUser(if (github.covers(name)) "Added $name." else "Added $name. Now tap Copy key.")
             }
         }, gap(12))
-        page.addView(form, gap(16))
+        form.visibility = if (github.signedIn) View.GONE else View.VISIBLE
+        page.addView(link("Enter repository manually", Icon.PLUS) {
+            form.visibility = if (form.visibility == View.GONE) View.VISIBLE else View.GONE
+        }, gap(12))
+        page.addView(form, gap(8))
         page.addView(heading("My repositories"), gap(24))
         repoList = column()
         page.addView(repoList, gap())
@@ -902,6 +948,14 @@ class MainActivity : Activity() {
                 textSize = 17f
             }
             item.addView(open, gap())
+            val fetched = File(filesDir, name.replace("/", "__") + "/work/.git/FETCH_HEAD")
+            val details = listOfNotNull(
+                github.visibility(name),
+                "Branch: " + (prefs.getString("branch:$name", null) ?: "default"),
+                if (fetched.exists()) "Fetched " + android.text.format.DateUtils.getRelativeTimeSpanString(fetched.lastModified())
+                else "Not fetched yet"
+            ).joinToString(" · ")
+            item.addView(label(details, 13, muted), gap(4))
             val controls = row()
             if (github.covers(name)) controls.addView(label("Uses GitHub sign-in", 14, muted), weight())
             else controls.addView(button("Copy key", green) { copyKey(name) }.apply {

@@ -31,6 +31,12 @@ class GitHub(context: Context) {
     val signedIn get() = prefs.contains("access")
     val login get() = prefs.getString("login", "").orEmpty()
     val repos: List<String> get() = prefs.getStringSet("repos", null).orEmpty().sortedBy { it.lowercase() }
+    /** Null when GitHub has not told us, for example for deploy key repositories. */
+    fun visibility(name: String): String? {
+        val hidden = prefs.getStringSet("private", null) ?: return null
+        if (!covers(name)) return null
+        return if (name.lowercase() in hidden) "Private" else "Public"
+    }
     fun covers(name: String) = signedIn && repos.any { it.equals(name, true) }
 
     fun start(): Code {
@@ -97,23 +103,28 @@ class GitHub(context: Context) {
             avatar.writeBytes(bytes)
         }
         val found = mutableSetOf<String>()
+        val hidden = mutableSetOf<String>()
         val installs = get("user/installations?per_page=100").getJSONArray("installations")
         for (i in 0 until installs.length()) {
             val id = installs.getJSONObject(i).getLong("id")
             var page = 1
             do {
                 val list = get("user/installations/$id/repositories?per_page=100&page=$page").getJSONArray("repositories")
-                for (n in 0 until list.length()) found.add(list.getJSONObject(n).getString("full_name"))
+                for (n in 0 until list.length()) {
+                    val repo = list.getJSONObject(n)
+                    found.add(repo.getString("full_name"))
+                    if (repo.optBoolean("private")) hidden.add(repo.getString("full_name").lowercase())
+                }
                 page++
             } while (list.length() == 100)
         }
-        prefs.edit().putString("login", name).putStringSet("repos", found).apply()
+        prefs.edit().putString("login", name).putStringSet("repos", found).putStringSet("private", hidden).apply()
         return repos
     }
 
     fun signOut() {
         avatar.delete()
-        prefs.edit().remove("access").remove("refresh").remove("expires").remove("login").remove("repos").apply()
+        prefs.edit().remove("access").remove("refresh").remove("expires").remove("login").remove("repos").remove("private").apply()
     }
 
     private fun store(r: JSONObject) {
