@@ -293,10 +293,18 @@ class MainActivity : Activity() {
             val result = runCatching(job)
             postResult {
                 setWorking(false)
-                result.fold({ notifyUser(it) }, { error ->
+                result.fold({ record(progress, it); notifyUser(it) }, { error ->
                     val detail = generateSequence(error) { it.cause }.mapNotNull { it.message }
                         .distinct().joinToString("\n").ifBlank { error.javaClass.simpleName }
-                    notifyUser("Failed: $detail", true)
+                    record(progress, "Failed: $detail")
+                    val hint = when {
+                        detail.contains("Auth", true) || detail.contains("not authorized", true) ->
+                            "\nCheck your sign-in, or that the deploy key has write access."
+                        detail.contains("UnknownHost", true) || detail.contains("resolve host", true) ||
+                            detail.contains("timed out", true) -> "\nCheck your internet connection."
+                        else -> ""
+                    }
+                    notifyUser("Failed: $detail$hint", true)
                 })
             }
         }
@@ -613,6 +621,48 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun startMerge() {
+        onRepo("Checking for conflicts…") { repo, target ->
+            val found = repo.conflicts(target)
+            postResult { resolve(repo, target, found, emptyMap()) }
+            if (found.isEmpty()) "No conflicting files." else "${found.size} conflicting file(s)."
+        }
+    }
+
+    /** Asks about one conflict at a time. Nothing changes until the final Merge. */
+    private fun resolve(repo: Repo, target: String?, found: Map<String, String>, chosen: Map<String, Boolean>): Unit =
+        with(ui) {
+            val path = found.keys.firstOrNull { it !in chosen }
+            if (path == null) {
+                val summary = chosen.entries.joinToString("\n") { "${it.key}: ${if (it.value) "mine" else "GitHub"}" }
+                dialog("Merge GitHub changes?").setMessage(summary.ifEmpty { "No conflicts found." })
+                    .setPositiveButton("Merge") { _, _ ->
+                        val author = prefs.getString("author", "")!!.ifBlank { "EZyPush" }
+                        val email = prefs.getString("email", "")!!.ifBlank { "ezypush@localhost" }
+                        perform("Merging…") { repo.merge(target, chosen, author, email) }
+                    }.setNegativeButton("Cancel", null).present()
+            } else {
+                val box = dialog(path).setMessage("Both sides changed this file. Which whole file should be kept?")
+                    .setPositiveButton("Keep mine") { _, _ -> resolve(repo, target, found, chosen + (path to true)) }
+                    .setNegativeButton("Keep GitHub") { _, _ -> resolve(repo, target, found, chosen + (path to false)) }
+                    .setNeutralButton("View", null).present()
+                // Set after showing, so viewing does not close the question
+                box.getButton(android.app.AlertDialog.BUTTON_NEUTRAL)
+                    .setOnClickListener { showText(path, found.getValue(path), false) }
+            }
+        }
+
+    private fun record(action: String, result: String) {
+        val time = java.text.DateFormat.getDateTimeInstance(3, 3).format(java.util.Date())
+        val entry = "$time  $selected\n$action $result"
+        val old = prefs.getString("log", "")!!.split("\n\n").filter { it.isNotEmpty() }
+        prefs.edit().putString("log", (listOf(entry) + old).take(50).joinToString("\n\n")).apply()
+    }
+
+    private fun showLog() {
+        showText("Operation log", prefs.getString("log", "")!!.ifEmpty { "Nothing logged yet." }, false)
+    }
+
     private fun browseFolders() {
         onRepo("Reading folders…") { repo, branch ->
             repo.cloneLocal(branch)
@@ -841,6 +891,8 @@ class MainActivity : Activity() {
         }, gap(16))
         page.addView(more, gap())
         more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
+        more.addView(link("Merge GitHub changes", Icon.PULL) { startMerge() }, gap(8))
+        more.addView(link("Operation log", Icon.FILE) { showLog() }, gap(8))
         more.addView(link("Commit history", Icon.COMMIT) { showHistory() }, gap(8))
         more.addView(link("Manage branches", Icon.BRANCH) { manageBranches() }, gap(8))
         more.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
@@ -1346,6 +1398,12 @@ class MainActivity : Activity() {
             name.setSpan(ForegroundColorSpan(muted), 0, path.lastIndexOf('/') + 1, 0)
             val row = row()
             row.addView(label(name, 14, ink, mono), weight())
+            patches[path]?.lines()?.let { patch ->
+                val added = patch.count { it.startsWith("+") && !it.startsWith("+++") }
+                val removed = patch.count { it.startsWith("-") && !it.startsWith("---") }
+                row.addView(label("+$added −$removed", 12, muted, mono),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }
             row.addView(label(mark, 18, tint, strong).apply {
                 gravity = Gravity.CENTER
                 background = shape(surface, tint, 6)

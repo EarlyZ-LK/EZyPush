@@ -3,6 +3,7 @@ package com.repopush
 import com.jcraft.jsch.JSch
 import com.jcraft.jsch.KeyPair
 import com.jcraft.jsch.Session
+import org.eclipse.jgit.api.CheckoutCommand
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
@@ -308,11 +309,67 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         return if (!delete) "Created $to." else if (to != null) "Renamed $from to $to." else "Deleted $from."
     }
 
+    private fun startMerge(git: Git) {
+        val repo = git.repository
+        val remote = repo.resolve("refs/remotes/origin/${repo.branch}")
+        check(remote != null && unpushed(git).isNotEmpty() && behind(git) > 0) {
+            "Nothing to merge. Tap Fetch, then Push if you have local commits."
+        }
+        val result = git.merge().include(remote).setCommit(false).call()
+        check(result.mergeStatus.isSuccessful || git.status().call().conflicting.isNotEmpty()) {
+            "Merge failed: ${result.mergeStatus}"
+        }
+    }
+
+    private fun abort(git: Git) {
+        git.reset().setMode(ResetCommand.ResetType.HARD).call()
+    }
+
+    /** Tries the merge, records each conflicting file with its markers, then undoes it. */
+    fun conflicts(wanted: String?): Map<String, String> = sync(wanted).use { git ->
+        try {
+            startMerge(git)
+            git.status().call().conflicting.sorted().associateWith { path ->
+                val file = File(work, path)
+                val text = if (file.isFile && file.length() < 100_000) file.readText() else ""
+                if (text.isEmpty() || text.contains('\u0000')) "No text preview for this file." else text
+            }
+        } finally {
+            abort(git)
+        }
+    }
+
+    /** Merges GitHub into the local branch using the person's choice for each conflict. */
+    fun merge(wanted: String?, keepMine: Map<String, Boolean>, author: String, email: String): String =
+        sync(wanted).use { git ->
+            try {
+                startMerge(git)
+                for (path in git.status().call().conflicting) {
+                    val mine = checkNotNull(keepMine[path]) { "New conflicts appeared. Start again." }
+                    val cache = git.repository.readDirCache()
+                    val wantedStage = if (mine) 2 else 3
+                    val exists = (0 until cache.entryCount).map { cache.getEntry(it) }
+                        .any { it.pathString == path && it.stage == wantedStage }
+                    if (exists) {
+                        git.checkout().setStage(if (mine) CheckoutCommand.Stage.OURS else CheckoutCommand.Stage.THEIRS)
+                            .addPath(path).call()
+                        git.add().addFilepattern(path).call()
+                    } else git.rm().addFilepattern(path).call()
+                }
+                git.commit().setMessage("Merge changes from GitHub").setAuthor(author, email)
+                    .setCommitter(author, email).call()
+                "Merged. Check View files, then tap Push commits."
+            } catch (e: Throwable) {
+                abort(git)
+                throw e
+            }
+        }
+
     private fun send(git: Git): String {
         for (result in git.push().setTransportConfigCallback(auth).add("HEAD").call())
             for (u in result.remoteUpdates)
                 check(u.status == RemoteRefUpdate.Status.OK || u.status == RemoteRefUpdate.Status.UP_TO_DATE) {
-                    "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, discard local commits and commit again."
+                    "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, use Sync > More actions > Merge GitHub changes."
                 }
         return "Pushed to ${git.repository.branch}"
     }
