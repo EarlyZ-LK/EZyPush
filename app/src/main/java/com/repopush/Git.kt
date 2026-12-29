@@ -6,7 +6,6 @@ import com.jcraft.jsch.Session
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.api.TransportConfigCallback
-import org.eclipse.jgit.api.errors.TransportException
 import org.eclipse.jgit.diff.DiffEntry
 import org.eclipse.jgit.diff.DiffFormatter
 import org.eclipse.jgit.dircache.DirCacheIterator
@@ -74,26 +73,6 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         prepare()
         return Git.lsRemoteRepository().setRemote(url).setHeads(true).setTransportConfigCallback(auth)
             .call().map { it.name.removePrefix("refs/heads/") }.sorted()
-    }
-
-    /** Returns the APK from the "apk" branch if it is newer than the installed app. */
-    fun fetchUpdate(dir: File, installed: Int): File? {
-        fun download(from: String, callback: TransportConfigCallback?) {
-            dir.deleteRecursively()
-            Git.cloneRepository().setURI(from).setDirectory(dir).setCloneAllBranches(false)
-                .setBranchesToClone(listOf("refs/heads/apk")).setBranch("refs/heads/apk")
-                .setTransportConfigCallback(callback).call().close()
-        }
-        // A public repo needs no login. A private one uses sign-in or its deploy key.
-        try {
-            download("https://github.com/$name.git", null)
-        } catch (e: TransportException) {
-            prepare()
-            download(url, auth)
-        }
-        val apk = File(dir, "RepoPush.apk")
-        check(apk.exists()) { "No build found on the apk branch yet" }
-        return apk.takeIf { File(dir, "version.txt").readText().trim().toInt() > installed }
     }
 
     /** Clones if needed, then makes the local copy match GitHub. */

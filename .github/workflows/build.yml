@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release:
-        description: 'Release tag, such as v2.4 (leave empty for a normal build)'
+        description: 'Release tag, such as v2.3 (leave empty for a normal build)'
         required: false
 permissions:
   contents: write
@@ -17,6 +17,7 @@ jobs:
       SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
       CLIENT_ID: ${{ vars.CLIENT_ID }}
       APP_SLUG: ${{ vars.APP_SLUG }}
+      RELEASE: ${{ inputs.release || (github.ref_type == 'tag' && github.ref_name) || '' }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6

@@ -104,6 +104,7 @@ class MainActivity : Activity() {
             notifyUser(it, state.getBoolean("failed"))
         }
         if (state == null && !prefs.getBoolean("guided", false)) showGuide()
+        if (state == null) checkOnLaunch()
         // Signed in before pictures were added: fetch it once
         if (github.signedIn && !github.avatar.exists()) thread {
             runCatching { github.refresh() }
@@ -1057,7 +1058,7 @@ class MainActivity : Activity() {
             })
         }
         formField(form, "App update repo", source, 20)
-        form.addView(label("Use the repository that publishes EZyPush to the apk branch.", 14, muted), gap(8))
+        form.addView(label("Updates come from this repository’s latest release.", 14, muted), gap(8))
         form.addView(action("Update app", Icon.DOWNLOAD, primary = true) {
             val name = source.text.toString().trim()
             if (!validRepo(name)) {
@@ -1065,18 +1066,41 @@ class MainActivity : Activity() {
                 source.requestFocus()
             } else {
                 prefs.edit().putString("update", name).apply()
-                perform("Checking for updates…") {
-                    @Suppress("DEPRECATION")
-                    val installed = packageManager.getPackageInfo(packageName, 0).versionCode
-                    val apk = Repo(filesDir, name, github).fetchUpdate(File(cacheDir, "update"), installed)
-                    if (apk == null) "Already up to date." else {
-                        install(apk)
-                        "Confirm the update when asked."
-                    }
-                }
+                update(name)
             }
         }, gap(20))
         page.addView(form, gap(16))
+    }
+
+    private val installedVersion get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+
+    private fun update(name: String) {
+        perform("Checking for updates…") {
+            val source = Update(name, github)
+            val release = source.newer(installedVersion)
+            if (release == null) "No update available." else {
+                install(source.download(release, File(cacheDir, "update.apk")))
+                "Confirm the update when asked."
+            }
+        }
+    }
+
+    /** Silent unless there is a newer release, so being offline never interrupts. */
+    private fun checkOnLaunch() {
+        val name = prefs.getString("update", "").orEmpty().trim().ifEmpty { BuildConfig.UPDATE_REPO }
+        if (!validRepo(name)) return
+        thread {
+            val release = runCatching { Update(name, github).newer(installedVersion) }.getOrNull() ?: return@thread
+            postResult {
+                with(ui) {
+                    dialog("Update available").setMessage("Version ${release.version} is ready. You have $installedVersion.")
+                        .setPositiveButton("Update") { _, _ ->
+                            showPage(Page.UPDATE)
+                            update(name)
+                        }.setNegativeButton("Later", null).present()
+                }
+            }
+        }
     }
 
     private fun showPreview(result: String) = with(ui) {

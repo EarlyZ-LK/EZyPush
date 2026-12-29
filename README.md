@@ -20,7 +20,7 @@ Add `owner/name` on **Repos**, tap **Copy key**, then add it on GitHub under rep
 - **Sync:** **Pull**, **Compare with branch** and **Save copy as ZIP**.
 
 ## Updates
-Open **Settings > App update** and tap **Update app**. Builds from a public repository need no login. For a private one, use sign-in or a deploy key. Allow **Install unknown apps** if Android asks.
+The app checks the latest GitHub release when it opens, and from **Settings > App update**. To publish one, run **Actions > Build APK** with a new **Release tag** such as `v2.4`; the tag sets the app version. A private repository needs GitHub sign-in access.
 
 ## Build it yourself
 Android Studio: **Build > Build APK**. GitHub Actions: push the project, then download `EZyPush-apk` from the **Build APK** run.
