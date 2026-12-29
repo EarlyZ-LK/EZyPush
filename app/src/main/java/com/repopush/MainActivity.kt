@@ -760,7 +760,7 @@ class MainActivity : Activity() {
         onRepo(progress) { repo, branch ->
             if (preview) {
                 val result = repo.preview(branch, ::applyChanges)
-                postResult { showPreview(result) }
+                postResult { showPreview(result) { if (hasMessage()) submit(push = true) } }
                 "Preview ready. Nothing was pushed."
             } else {
                 val result = repo.commitAndPush(msg, who, mail, branch, push, ::applyChanges)
@@ -1377,43 +1377,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showPreview(result: String) = with(ui) {
-        val list = column()
-        val lines = result.lines()
-        for (line in lines.take(301)) {
-            if (!line.contains('\t')) {
-                if (line.isNotBlank()) list.addView(label(line, 14, muted), gap(8))
-                continue
-            }
-            val (mark, tint, description) = when {
-                line.startsWith("A") -> Triple("+", green, "New file")
-                line.startsWith("D") -> Triple("−", danger, "Deleted file")
-                else -> Triple("•", gold, "Modified file")
-            }
-            val path = line.substringAfter('\t')
-            val name = SpannableString(path)
-            name.setSpan(ForegroundColorSpan(muted), 0, path.lastIndexOf('/') + 1, 0)
-            val row = row()
-            row.addView(label(name, 14, ink, mono), weight())
-            patches[path]?.lines()?.let { patch ->
-                val added = patch.count { it.startsWith("+") && !it.startsWith("+++") }
-                val removed = patch.count { it.startsWith("-") && !it.startsWith("---") }
-                row.addView(label("+$added −$removed", 12, muted, mono),
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            }
-            row.addView(label(mark, 18, tint, strong).apply {
-                gravity = Gravity.CENTER
-                background = shape(surface, tint, 6)
-            }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginStart = dp(10) })
-            row.contentDescription = "$description, $path. View changes"
-            row.minimumHeight = dp(48)
-            row.background = interactive()
-            row.isFocusable = true
-            row.setOnClickListener { showText(path, patches[path] ?: "No preview for this file", true) }
-            list.addView(row, gap(8))
-        }
-        if (lines.size > 301) list.addView(label("And " + (lines.size - 301) + " more"), gap(8))
-        dialog("Changes").setView(scrolling(list)).setPositiveButton("Close", null).present()
+    private fun showPreview(result: String, onCommit: (() -> Unit)? = null) {
+        PreviewScreen(this, ui, selected, result, onCommit).show()
     }
 
     private fun showText(title: String, value: String, diff: Boolean) = with(ui) {
