@@ -573,16 +573,14 @@ class MainActivity : Activity() {
             val commits = repo.history(target)
             check(commits.isNotEmpty()) { "No commits yet." }
             postResult {
-                with(ui) {
-                    dialog("Commit history")
-                        .setItems(commits.map { it.title }.toTypedArray()) { _, i ->
-                            perform("Loading commit…") {
-                                val result = repo.commitChanges(target, commits[i].id)
-                                postResult { showPreview(result) }
-                                "Commit loaded."
-                            }
-                        }.setNegativeButton("Close", null).present()
-                }
+                HistoryScreen(this, ui, repo.name, commits) { commit ->
+                    android.widget.Toast.makeText(this, "Loading commit…", android.widget.Toast.LENGTH_SHORT).show()
+                    perform("Loading commit…") {
+                        val result = repo.commitChanges(target, commit.id)
+                        postResult { showPreview(result) }
+                        "Commit loaded."
+                    }
+                }.show()
             }
             "Latest ${commits.size} commits."
         }

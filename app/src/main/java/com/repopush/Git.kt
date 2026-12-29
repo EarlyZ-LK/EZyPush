@@ -253,13 +253,19 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         }
     }
 
-    class Commit(val id: String, val title: String)
+    class Commit(val id: String, val subject: String, val author: String, val time: Long, val parents: List<String>)
 
+    /** Newest first, with every child listed before its parents so the graph can be drawn. */
     fun history(wanted: String?): List<Commit> = sync(wanted).use { git ->
-        if (git.repository.resolve("HEAD") == null) return@use emptyList<Commit>()
-        val date = java.text.DateFormat.getDateTimeInstance(3, 3)
-        git.log().setMaxCount(50).call().map {
-            Commit(it.name, "${it.shortMessage}\n${it.name.take(7)} · ${it.authorIdent.name} · ${date.format(it.authorIdent.getWhen())}")
+        val head = git.repository.resolve("HEAD") ?: return@use emptyList<Commit>()
+        org.eclipse.jgit.revwalk.RevWalk(git.repository).use { walk ->
+            walk.sort(org.eclipse.jgit.revwalk.RevSort.TOPO)
+            walk.sort(org.eclipse.jgit.revwalk.RevSort.COMMIT_TIME_DESC, true)
+            walk.markStart(walk.parseCommit(head))
+            walk.asSequence().take(100).map { c ->
+                Commit(c.name, c.shortMessage, c.authorIdent.name, c.authorIdent.getWhen().time,
+                    c.parents.map { it.name })
+            }.toList()
         }
     }
 
