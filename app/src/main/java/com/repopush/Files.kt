@@ -117,11 +117,7 @@ internal class FileBrowser(
         val value = text(file) ?: return label("Binary or large file, " +
             Formatter.formatShortFileSize(activity, file.length()), 15, muted).apply { gravity = Gravity.CENTER }
         if (markdown(file) && !raw) return web(value)
-        val body = label(value, 13, ink, mono).apply {
-            setTextIsSelectable(true)
-            setPadding(dp(16), dp(8), dp(16), dp(24))
-        }
-        ScrollView(activity).apply { addView(HorizontalScrollView(activity).apply { addView(body) }) }
+        CodeView(activity, ui).create(value, file.extension)
     }
 
     // Repository content is untrusted: no scripts, raw HTML, local files or network loads.
