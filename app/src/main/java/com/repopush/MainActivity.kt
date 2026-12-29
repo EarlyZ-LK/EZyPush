@@ -559,9 +559,6 @@ class MainActivity : Activity() {
         page.addView(message, gap(12))
         page.addView(action("Commit & push", Icon.UP, primary = true) { if (hasMessage()) submit(push = true) }, gap(20))
         page.addView(action("Commit locally", Icon.COMMIT) { if (hasMessage()) submit() }, gap(10))
-        page.addView(heading("Repository activity", 16), gap(28))
-        page.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
-        page.addView(link("Releases", Icon.ARCHIVE) { showReleases() }, gap(10))
     }
 
     private fun hasMessage(): Boolean {
@@ -884,50 +881,6 @@ class MainActivity : Activity() {
         status.addView(syncStatus, gap(6))
         page.addView(status, gap(12))
         refreshStatus()
-        page.addView(heading("Remote"), gap(20))
-        page.addView(group(
-            tile("Pull changes", Icon.PULL, blue) {
-                onRepo("Pulling from GitHub…") { repo, branch ->
-                    val result = repo.pull(branch)
-                    postResult { output.text = result }
-                    "Pull finished."
-                }
-            },
-            tile("Push commits", Icon.PUSH, green) { onRepo("Pushing local commits…") { r, b -> r.push(b) } }
-        ), gap(10))
-        page.addView(heading("Local repository"), gap(20))
-        page.addView(group(
-            tile("Fetch", Icon.FETCH, violet) { onRepo("Fetching…") { r, b -> r.fetch(b) } },
-            tile("Compare", Icon.COMPARE, gold) {
-                onRepo("Comparing with GitHub…") { repo, branch ->
-                    val result = repo.pending(branch)
-                    postResult { showPreview(result) }
-                    "Compare ready."
-                }
-            },
-            tile("View files", Icon.OPEN, blue) { browseFiles() }
-        ), gap(10))
-        val more = column().apply { visibility = View.GONE }
-        page.addView(link("More actions", Icon.BRANCH) {
-            more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
-            more.alpha = 0f
-            more.animate().alpha(1f).setDuration(160).start()
-        }, gap(16))
-        page.addView(more, gap())
-        more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
-        more.addView(link("Merge GitHub changes", Icon.PULL) { startMerge() }, gap(8))
-        more.addView(link("Operation log", Icon.FILE) { showLog() }, gap(8))
-        more.addView(link("Commit history", Icon.COMMIT) { showHistory() }, gap(8))
-        more.addView(link("Manage branches", Icon.BRANCH) { manageBranches() }, gap(8))
-        more.addView(link("Compare with branch", Icon.BRANCH) { compareBranch() }, gap(8))
-        more.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
-            if (!hasTarget()) return@link
-            val name = selected.substringAfterLast('/').ifEmpty { "repo" }
-            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
-                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "$name.zip"), 3)
-        }, gap(8))
-        more.addView(link("Actions runs", Icon.SYNC) { showActions() }, gap(8))
-        more.addView(link("Releases", Icon.ARCHIVE) { showReleases() }, gap(8))
         output = label("", 13, ink, mono).apply {
             id = 1007
             freezesText = true
@@ -941,10 +894,65 @@ class MainActivity : Activity() {
             })
             visibility = View.GONE
         }
-        page.addView(output, gap(16))
-        page.addView(heading("Danger zone", 16).apply { setTextColor(danger) }, gap(28))
-        page.addView(label("Discarding removes commits that have not been pushed.", 13, muted), gap(4))
-        page.addView(link("Discard local commits", Icon.DELETE, danger) {
+        page.addView(output, gap(8))
+
+        page.addView(heading("1. Get changes", 17), gap(20))
+        page.addView(group(
+            tile("Fetch", Icon.FETCH, violet) { onRepo("Fetching…") { r, b -> r.fetch(b) } },
+            tile("Pull", Icon.PULL, blue) {
+                onRepo("Pulling from GitHub…") { repo, branch ->
+                    val result = repo.pull(branch)
+                    postResult { output.text = result }
+                    "Pull finished."
+                }
+            },
+            tile("Merge", Icon.BRANCH, gold) { startMerge() }
+        ), gap(8))
+
+        page.addView(heading("2. Review", 17), gap(20))
+        page.addView(group(
+            tile("Compare", Icon.COMPARE, gold) {
+                onRepo("Comparing with GitHub…") { repo, branch ->
+                    val result = repo.pending(branch)
+                    postResult { showPreview(result) }
+                    "Compare ready."
+                }
+            },
+            tile("History", Icon.COMMIT, violet) { showHistory() },
+            tile("Files", Icon.OPEN, blue) { browseFiles() }
+        ), gap(8))
+
+        page.addView(heading("3. Send", 17), gap(20))
+        page.addView(group(tile("Push commits", Icon.PUSH, green) {
+            onRepo("Pushing local commits…") { r, b -> r.push(b) }
+        }), gap(8))
+
+        page.addView(heading("Branches and GitHub", 17), gap(24))
+        page.addView(group(
+            tile("Branches", Icon.BRANCH, green) { manageBranches() },
+            tile("Compare branches", Icon.COMPARE, violet) { compareBranch() }
+        ), gap(8))
+        page.addView(group(
+            tile("Actions", Icon.SYNC, blue) { showActions() },
+            tile("Releases", Icon.ARCHIVE, gold) { showReleases() }
+        ), gap(8))
+
+        val more = column().apply { visibility = View.GONE }
+        page.addView(link("Advanced", Icon.FILE) {
+            more.visibility = if (more.visibility == View.GONE) View.VISIBLE else View.GONE
+            more.alpha = 0f
+            more.animate().alpha(1f).setDuration(160).start()
+        }, gap(24))
+        page.addView(more, gap())
+        more.addView(link("Clone", Icon.CLONE) { onRepo("Cloning…") { r, b -> r.cloneLocal(b) } }, gap(8))
+        more.addView(link("Save copy as ZIP", Icon.DOWNLOAD) {
+            if (!hasTarget()) return@link
+            val name = selected.substringAfterLast('/').ifEmpty { "repo" }
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).setType("application/zip")
+                .addCategory(Intent.CATEGORY_OPENABLE).putExtra(Intent.EXTRA_TITLE, "$name.zip"), 3)
+        }, gap(8))
+        more.addView(link("Operation log", Icon.FILE) { showLog() }, gap(8))
+        more.addView(link("Discard local commits", Icon.DELETE, danger) {
             dialog("Discard local commits?")
                 .setMessage("Unpushed commits on this branch will be lost.")
                 .setPositiveButton("Discard") { _, _ ->

@@ -369,7 +369,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         for (result in git.push().setTransportConfigCallback(auth).add("HEAD").call())
             for (u in result.remoteUpdates)
                 check(u.status == RemoteRefUpdate.Status.OK || u.status == RemoteRefUpdate.Status.UP_TO_DATE) {
-                    "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, use Sync > More actions > Merge GitHub changes."
+                    "Push rejected: ${u.status} ${u.message ?: ""}. If GitHub has newer commits, use Sync > Merge."
                 }
         return "Pushed to ${git.repository.branch}"
     }

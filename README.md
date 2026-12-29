@@ -15,12 +15,12 @@ Add `owner/name` on **Repos**, tap **Copy key**, then add it on GitHub under rep
 
 ## Features
 - **Staging:** individual files, ZIP archives or text written in the app. Tap ✕ to remove an item; switching repository clears them.
-- **Local work:** **Clone**, **Fetch**, **Commit locally**, **Push local commits** and **Discard local commits**.
+- **Local work:** **Clone**, **Fetch**, **Commit locally**, **Push local commits** and **Advanced → Discard local commits**.
 - **Review:** **Preview** and **Compare with GitHub** show changed files; tap one to see its lines. **View files** opens the local copy.
 - **Actions:** **Actions runs** shows running and recent workflow runs for one or all saved repositories. Private repositories need sign-in.
 - **Releases:** **Releases** lists the selected repository’s releases, notes and files. Private repositories need sign-in.
-- **History and branches:** under **Sync → More actions**, view recent commits and their changes, or create, rename and delete branches.
-- **Conflicts and log:** **Sync → More actions → Merge GitHub changes** asks which version of each conflicting file to keep. **Operation log** lists recent results.
+- **History and branches:** under **Sync**, view recent commits and their changes, or create, rename and delete branches.
+- **Conflicts and log:** **Sync → Merge** asks which version of each conflicting file to keep. **Operation log** lists recent results.
 - **Sync:** **Pull**, **Compare with branch** and **Save copy as ZIP**.
 
 ## Updates

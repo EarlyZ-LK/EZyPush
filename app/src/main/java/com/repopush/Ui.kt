@@ -230,7 +230,10 @@ internal class Ui(val activity: Activity, val dark: Boolean) {
         textSize = if (code) 14f else 16f
         typeface = if (code) mono else regular
         hint = hintText
-        background = interactive(surface, outline)
+        background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), shape(surface, ring, 12, 2))
+            addState(intArrayOf(), shape(surface, outline, 12))
+        }
         setPadding(dp(14), dp(12), dp(14), dp(12))
         if (lines == 1) {
             setSingleLine()
