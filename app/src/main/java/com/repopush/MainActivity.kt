@@ -361,7 +361,8 @@ class MainActivity : Activity() {
             saved().isEmpty() -> "Add repository"
             else -> "Choose repository"
         }
-        val toggle = button(title) { chooseRepository() }.apply {
+        val toggle = button(title) {}.apply {
+            setOnClickListener { chooseRepository(this) }
             contentDescription = if (empty) title else "Repository: $selected. Choose repository"
             textSize = 20f
             text = trailingIcon(title, if (empty) Icon.RIGHT else Icon.DOWN, ink)
@@ -373,7 +374,8 @@ class MainActivity : Activity() {
             info.addView(label("Sign in with GitHub or use a deploy key", 14, muted), gap(4))
         } else {
             val name = branch ?: "Default branch"
-            val switch = button(name, green) { chooseBranch() }.apply {
+            val switch = button(name, green) {}.apply {
+                setOnClickListener { chooseBranch(this) }
                 contentDescription = "Branch: $name. Switch branch"
                 text = branchLabel(name)
                 typeface = mono
@@ -388,27 +390,53 @@ class MainActivity : Activity() {
         panel
     }
 
-    private fun chooseRepository() = with(ui) {
-        val names = saved().sorted()
-        if (names.isEmpty()) showPage(Page.REPOS)
-        else dialog("Choose repository").setItems(names.toTypedArray()) { _, index ->
-            select(names[index])
-        }.setNeutralButton("Repo setup") { _, _ -> showPage(Page.REPOS) }
-            .setNegativeButton("Cancel", null).present()
+    /** A list that opens under its button, in the same colours. */
+    private fun dropdown(anchor: View, items: List<String>, current: String?, pick: (Int) -> Unit) = with(ui) {
+        val list = column().apply { setPadding(dp(6), dp(6), dp(6), dp(6)) }
+        val width = maxOf(anchor.width, dp(220))
+        val popup = PopupWindow(this@MainActivity).apply {
+            isFocusable = true
+            setBackgroundDrawable(shape(color("#1D4146", "#CEEBE4"), color("#2B4A5A", "#BAD9DC"), 18))
+            elevation = dp(8).toFloat()
+        }
+        items.forEachIndexed { index, item ->
+            val active = item == current
+            list.addView(button(item, if (active) green else ink) {
+                popup.dismiss()
+                pick(index)
+            }.apply {
+                typeface = mono
+                textSize = 13f
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(8))
+                text = withIcon(if (active) Icon.CHECK else Icon.BRANCH.takeIf { item != "Repo setup" } ?: Icon.SETTINGS,
+                    item, if (active) green else muted)
+            }, gap())
+        }
+        popup.contentView = ScrollView(this@MainActivity).apply { addView(list) }
+        popup.width = width
+        popup.height = if (items.size > 6) dp(320) else ViewGroup.LayoutParams.WRAP_CONTENT
+        popup.showAsDropDown(anchor, 0, -dp(2))
     }
 
-    private fun chooseBranch() {
-        onRepo("Loading branches…") { repo, _ ->
+    private fun chooseRepository(anchor: View) {
+        val names = saved().sorted()
+        if (names.isEmpty()) showPage(Page.REPOS)
+        else dropdown(anchor, names + "Repo setup", selected) { index ->
+            if (index < names.size) select(names[index]) else showPage(Page.REPOS)
+        }
+    }
+
+    private fun chooseBranch(anchor: View) {
+        onRepo("Loading branches…") { repo, current ->
             val names = repo.branches()
             check(names.isNotEmpty()) { "No branches yet. Make the first commit." }
             postResult {
-                with(ui) {
-                    dialog("Switch branch").setItems(names.toTypedArray()) { _, index ->
-                        prefs.edit().putString("branch:" + repo.name, names[index]).apply()
-                        refreshTargets()
-                        output.text = ""
-                        notifyUser("Switched to " + names[index])
-                    }.setNegativeButton("Cancel", null).present()
+                if (anchor.isShown) dropdown(anchor, names, current) { index ->
+                    prefs.edit().putString("branch:" + repo.name, names[index]).apply()
+                    refreshTargets()
+                    output.text = ""
+                    notifyUser("Switched to " + names[index])
                 }
             }
             "Found " + names.size + " branch(es)."
@@ -843,13 +871,8 @@ class MainActivity : Activity() {
         account.removeAllViews()
         val card = card()
         if (github.signedIn) {
-            val who = github.login.ifEmpty { "GitHub" }
-            card.addView(label(withIcon(Icon.USER, "Signed in as $who", green), 16, ink, strong))
-            card.addView(action("Add from GitHub", Icon.PLUS, primary = true) { loadGitHubRepos() }, gap(12))
+            card.addView(action("Add from GitHub", Icon.PLUS, primary = true) { loadGitHubRepos() })
             card.addView(link("Choose repository access", Icon.KEY) { manageAccess() }, gap(8))
-            card.addView(link("Sign out", Icon.CLOSE, danger) {
-                signOut()
-            }, gap(8))
         } else {
             card.addView(action("Sign in with GitHub", Icon.USER, primary = true) { signIn() })
             card.addView(label("Or add a repository below and use a deploy key.", 14, muted), gap(8))
@@ -1031,9 +1054,7 @@ class MainActivity : Activity() {
             }
         }, gap(12))
         page.addView(heading("EZyPush"), gap(24))
-        page.addView(link("Commit author", Icon.USER) { editAuthor() }, gap(12))
-        page.addView(link("App update", Icon.DOWNLOAD) { showPage(Page.UPDATE) }, gap(8))
-        page.addView(link("How to use", Icon.BOOK) { showGuide() }, gap(8))
+        page.addView(link("App update", Icon.DOWNLOAD) { showPage(Page.UPDATE) }, gap(12))
     }
 
     private fun buildUpdate() = with(ui) {
@@ -1168,7 +1189,7 @@ class MainActivity : Activity() {
             step.addView(text, weight(12))
             list.addView(step, gap(16))
         }
-        step(Icon.USER, "Set your commit author", "Tap the profile at the top to set your name and email.")
+        step(Icon.USER, "Set your commit author", "Tap the profile at the top to sign in or set your commit author.")
         step(Icon.REPO, "Add a repository", "Open Repos and enter owner/name. Pick it after signing in, or type it yourself.")
         step(Icon.KEY, "Connect to GitHub", "On Repos, tap Sign in with GitHub. Or use a deploy key: Tap Copy key. In the repository’s GitHub settings, open Deploy keys, add the key and enable Allow write access.")
         step(Icon.COMMIT, "Make a commit", "On Commit, choose your repository and branch. Add files, a ZIP or write a file. Enter a message, preview changes and tap Commit & push.")
