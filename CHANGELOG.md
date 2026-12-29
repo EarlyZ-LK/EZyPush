@@ -10,3 +10,12 @@
 - Distinguished the target branch from the checked-out branch and refreshed repository/account status after authentication changes.
 - Kept the last valid update source when edited input is invalid and added inline GitHub App setup validation.
 - Added JVM regression tests for Git branch preservation/comparison, retry decisions, draft isolation, input validation, and status labeling.
+# EZyPush v3.12
+
+- Added transactional staged file imports with backup and rollback for failed selected-file, ZIP or commit operations.
+- Added a mandatory outgoing-commit review before direct Commit & push publication.
+- Preserved drafts before the first repository is selected and isolated branch drafts across creation, rename and deletion.
+- Refreshed attachment rows whenever drafts or branches change.
+- Expanded the written-file editor and focused the missing path field during validation.
+- Corrected Preview empty states and proposed-versus-existing commit counts.
+- Fixed all JGit `updateRef` calls in the regression test suite.

@@ -66,6 +66,13 @@ internal fun pushActionLabel(commitCount: Int, branch: String): String {
     return "Push $commitCount $noun to $branch"
 }
 
+internal fun previewCommitSummary(existingCommitCount: Int, hasNewChanges: Boolean): String = when {
+    existingCommitCount == 0 && !hasNewChanges -> "No changes to commit or push."
+    existingCommitCount == 0 && hasNewChanges -> "New changes will create one commit."
+    existingCommitCount > 0 && !hasNewChanges -> "Existing local commits: $existingCommitCount. No additional file changes detected."
+    else -> "Existing local commits: $existingCommitCount plus 1 proposed new commit."
+}
+
 internal fun pushFailureMessage(detail: String, nonFastForward: Boolean): String =
     if (nonFastForward)
         "Committed locally. Push failed because the remote contains newer changes. $detail"

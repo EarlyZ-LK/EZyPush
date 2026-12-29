@@ -208,13 +208,26 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                 val count = reviewedCommitCount(outgoing.size, additionalCommit > 0)
                 val files = changes(git, remote, DirCacheIterator(repo.readDirCache()))
                 val incoming = branchCommits(git, head, remote).incoming
+                val pushLine = if (count > 0) "${pushActionLabel(count, branch)}\n" else ""
+                val commitSummary = when {
+                    outgoing.isEmpty() && additionalCommit == 0 ->
+                        "No changes to commit or push."
+                    outgoing.isEmpty() && additionalCommit > 0 ->
+                        "New changes will create one commit."
+                    outgoing.isNotEmpty() && additionalCommit == 0 ->
+                        "Existing local commits:\n${lines(outgoing)}\nNo additional file changes detected."
+                    else ->
+                        "Existing local commits:\n${lines(outgoing)}\n+ 1 proposed new commit."
+                }
+                val fileHint = if (files.isEmpty()) "No file differences." else
+                    "Affected files:\n${files}"
+                val tapHint = if (files.isEmpty()) "" else "\n\nTap a file to see its changes."
                 return "Destination: $branch\n" +
-                    "${pushActionLabel(count, branch)}\n" +
+                    pushLine +
                     "Outgoing commits: $count\n" +
                     "Incoming commits: ${incoming.size}\n\n" +
-                    "Commits to publish:\n${lines(outgoing).ifEmpty { "New changes will create one commit." }}\n\n" +
-                    "Affected files:\n${files.ifEmpty { "No file differences." }}\n\n" +
-                    "Tap a file to see its changes."
+                    "Commits to publish:\n$commitSummary\n\n" +
+                    "$fileHint$tapHint"
             } catch (error: Throwable) {
                 failure = error
                 throw error
@@ -545,22 +558,72 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     }
 
     fun commitAndPush(message: String, author: String, email: String, wanted: String?, push: Boolean,
-                      apply: (File) -> Unit): String {
+                      destinations: List<String>, apply: (File) -> Unit): String {
         sync(wanted, fetch = push).use { git ->
-            apply(work)
-            git.add().addFilepattern(".").call()
-            git.add().setUpdate(true).addFilepattern(".").call() // stages deletions
-            val changed = !git.status().call().isClean
-            val existing = unpushed(git)
-            when (commitAction(changed, push, existing.size)) {
-                CommitAction.NO_CHANGES -> return "Nothing changed, so nothing to commit."
-                CommitAction.PUSH_EXISTING -> return sendAfterCommit(git)
-                CommitAction.CREATE_COMMIT -> Unit
+            val backupRoot = java.nio.file.Files.createTempDirectory(work.parentFile.toPath(), ".ezypush-import-").toFile()
+            val snapshots = linkedMapOf<String, File?>()
+            val base = work.canonicalPath + java.io.File.separator
+            try {
+                destinations.distinct().forEachIndexed { index, relative ->
+                    val file = java.io.File(work, relative).canonicalFile
+                    require(file.path.startsWith(base) &&
+                        file.path.removePrefix(base).split(java.io.File.separatorChar)
+                            .none { it.equals(".git", true) }) { "Bad import path: $relative" }
+                    snapshots[file.path] = if (file.exists()) {
+                        check(file.isFile) { "Could not replace $relative because it is a directory." }
+                        java.io.File(backupRoot, index.toString()).also {
+                            file.copyTo(it, overwrite = true)
+                        }
+                    } else null
+                }
+                apply(work)
+                git.add().addFilepattern(".").call()
+                git.add().setUpdate(true).addFilepattern(".").call()
+                val changed = !git.status().call().isClean
+                val existing = unpushed(git)
+                val action = commitAction(changed, push, existing.size)
+                if (action == CommitAction.NO_CHANGES)
+                    throw IllegalStateException("Nothing changed, so nothing to commit.")
+                if (action == CommitAction.PUSH_EXISTING) {
+                    backupRoot.deleteRecursively()
+                    return sendAfterCommit(git)
+                }
+                val commit = git.commit().setMessage(message).setAuthor(author, email)
+                    .setCommitter(author, email).call()
+                if (!push) {
+                    backupRoot.deleteRecursively()
+                    return "Committed ${commit.name.take(7)} locally. " + summary(git)
+                }
+                backupRoot.deleteRecursively()
+                return sendAfterCommit(git, commit)
+            } catch (error: Throwable) {
+                var restoreError: Throwable? = null
+                fun remember(value: Throwable) {
+                    if (restoreError == null) restoreError = value else restoreError!!.addSuppressed(value)
+                }
+                try {
+                    git.reset().setMode(ResetCommand.ResetType.MIXED).setRef("HEAD").call()
+                } catch (value: Throwable) { remember(value) }
+                snapshots.forEach { (path, backup) ->
+                    try {
+                        val file = java.io.File(path)
+                        if (file.exists()) check(file.delete()) { "Could not remove failed import $path." }
+                        if (backup != null) check(backup.copyTo(file, overwrite = true).exists()) {
+                            "Could not restore $path after failed import."
+                        }
+                    } catch (value: Throwable) { remember(value) }
+                }
+                backupRoot.deleteRecursively()
+                if (restoreError != null) {
+                    error.addSuppressed(IllegalStateException(
+                        "Automatic restoration was incomplete. Review the repository before retrying.",
+                        restoreError
+                    ))
+                }
+                if (error is IllegalStateException &&
+                    error.message.orEmpty().startsWith("Nothing changed")) return error.message.orEmpty()
+                throw error
             }
-            val commit = git.commit().setMessage(message).setAuthor(author, email)
-                .setCommitter(author, email).call()
-            if (!push) return "Committed ${commit.name.take(7)} locally. " + summary(git)
-            return sendAfterCommit(git, commit)
         }
     }
 }

@@ -4,6 +4,8 @@ import java.io.File
 
 internal data class DraftKey(val repository: String, val branch: String?)
 
+internal const val UNASSIGNED_DRAFT_KEY = "__unassigned_draft__"
+
 internal class DraftVault<T> {
     private val drafts = mutableMapOf<DraftKey, T>()
 
@@ -21,6 +23,16 @@ internal class DraftVault<T> {
         val moved = drafts.filterKeys { it.repository == from }
         removeRepository(from)
         moved.forEach { (key, draft) -> drafts[DraftKey(to, key.branch)] = draft }
+    }
+
+    fun renameBranch(repository: String, from: String, to: String) {
+        val draft = drafts[DraftKey(repository, from)] ?: return
+        drafts.remove(DraftKey(repository, from))
+        drafts[DraftKey(repository, to)] = draft
+    }
+
+    fun removeBranch(repository: String, branch: String) {
+        drafts.remove(DraftKey(repository, branch))
     }
 }
 

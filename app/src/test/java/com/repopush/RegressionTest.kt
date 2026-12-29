@@ -31,7 +31,9 @@ class RegressionTest {
             val outgoing = commit(git, "local.txt", "local")
             val branch = git.repository.branch
             git.branchCreate().setName("keep").call()
-            git.updateRef("refs/remotes/origin/$branch").setNewObjectId(git.repository.resolve(base)).update()
+            git.repository.updateRef("refs/remotes/origin/$branch").apply {
+                setNewObjectId(git.repository.resolve(base))
+            }.update()
 
             discardBranchCommits(git, branch, git.repository.resolve(base))
 
@@ -63,7 +65,9 @@ class RegressionTest {
             val base = commit(git, "base.txt", "base")
             commit(git, "local.txt", "local")
             val branch = git.repository.branch
-            git.updateRef("refs/remotes/origin/$branch").setNewObjectId(git.repository.resolve(base)).update()
+            git.repository.updateRef("refs/remotes/origin/$branch").apply {
+                setNewObjectId(git.repository.resolve(base))
+            }.update()
             val unsaved = File(git.repository.workTree, "base.txt")
             unsaved.writeText("unsaved")
 
@@ -86,7 +90,9 @@ class RegressionTest {
             git.branchCreate().setName("remote-main").setStartPoint(base).call()
             git.checkout().setName("remote-main").call()
             val remote = commit(git, "remote.txt", "remote")
-            git.updateRef("refs/remotes/origin/main").setNewObjectId(git.repository.resolve("HEAD")).update()
+            git.repository.updateRef("refs/remotes/origin/main").apply {
+                setNewObjectId(git.repository.resolve("HEAD"))
+            }.update()
 
             val result = branchCommits(
                 git, git.repository.resolve(local), git.repository.resolve(remote)
@@ -161,5 +167,30 @@ class RegressionTest {
         assertTrue(validRepositoryName("owner/repository"))
         assertNotNull(githubSetupValidationError(""))
         assertNull(githubSetupValidationError("client-id"))
+    }
+
+    @Test fun unassignedDraftAndBranchDraftOperationsRemainIsolated() {
+        val drafts = DraftVault<String>()
+        drafts.save(UNASSIGNED_DRAFT_KEY, null, "before first repository")
+        assertEquals("before first repository", drafts.load(UNASSIGNED_DRAFT_KEY, null))
+        drafts.save("owner/repo", "main", "main draft")
+        drafts.renameBranch("owner/repo", "main", "feature")
+        assertNull(drafts.load("owner/repo", "main"))
+        assertEquals("main draft", drafts.load("owner/repo", "feature"))
+        drafts.removeBranch("owner/repo", "feature")
+        assertNull(drafts.load("owner/repo", "feature"))
+    }
+
+    @Test fun previewSeparatesEmptyExistingAndProposedCommitStates() {
+        assertEquals("No changes to commit or push.", previewCommitSummary(0, false))
+        assertEquals("New changes will create one commit.", previewCommitSummary(0, true))
+        assertEquals(
+            "Existing local commits: 2. No additional file changes detected.",
+            previewCommitSummary(2, false)
+        )
+        assertEquals(
+            "Existing local commits: 2 plus 1 proposed new commit.",
+            previewCommitSummary(2, true)
+        )
     }
 }

@@ -2,7 +2,7 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
   namespace 'com.repopush'
   compileSdk 34
-  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.11')
+  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.12')
     buildConfigField 'String', 'CLIENT_ID', "\"${System.getenv('CLIENT_ID') ?: ''}\""
     buildConfigField 'String', 'APP_SLUG', "\"${System.getenv('APP_SLUG') ?: ''}\""
     buildConfigField 'String', 'UPDATE_REPO', "\"${System.getenv('GITHUB_REPOSITORY') ?: ''}\""
