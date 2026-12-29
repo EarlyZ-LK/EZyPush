@@ -14,9 +14,9 @@ Commit and push to public or private GitHub repositories from Android, with GitH
 Add `owner/name` on **Repos**, tap **Copy key**, then add it on GitHub under repo > Settings > Deploy keys with **Allow write access**. Each repository has its own key.
 
 ## Features
-- **Staging:** individual files, ZIP archives or text written in the app. Tap ✕ to remove an item; switching repository clears them.
-- **Local work:** **Clone**, **Fetch**, **Commit locally**, **Push local commits** and **Advanced → Discard local commits**.
-- **Review:** **Preview** and **Compare with GitHub** show changed files; tap one to see its lines. **View files** opens the local copy.
+- **Staging:** individual files, ZIP archives or text written in the app. Tap ✕ to remove an item; drafts are kept separately by repository and branch.
+- **Local work:** **Clone**, **Fetch**, **Commit locally**, **Push local commits** and **Advanced → Discard local commits**. Discard reviews the affected branch and never removes other local branches.
+- **Review:** **Preview** shows the destination branch, all commits to publish and all affected files; tap a file to see its lines. Duplicate paths require an explicit replace or input change. **View files** opens the local copy.
 - **Actions:** **Actions runs** shows running and recent workflow runs for one or all saved repositories. Private repositories need sign-in.
 - **Releases:** **Releases** lists the selected repository’s releases, notes and files. Private repositories need sign-in.
 - **History and branches:** under **Sync**, view recent commits and their changes, or create, rename and delete branches.
@@ -37,7 +37,7 @@ A build signed with your own key cannot install over one signed with another key
 
 ## Notes
 - Sign-in tokens are encrypted with Android Keystore and sent only to GitHub.
-- Commits go to the default branch until you switch. The choice is remembered per repository.
+- Commits target the default branch until you switch. The target is remembered per repository and distinguished from the currently checked-out local branch.
 - Removing a repository deletes its local copy, deploy key and unpushed commits from the phone. GitHub is not changed.
 - Uninstalling clears your sign-in, keys and local copies.
 - The first push clones the full repository, so large repos take longer.

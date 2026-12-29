@@ -2,7 +2,7 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
   namespace 'com.repopush'
   compileSdk 34
-  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.10')
+  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.11')
     buildConfigField 'String', 'CLIENT_ID', "\"${System.getenv('CLIENT_ID') ?: ''}\""
     buildConfigField 'String', 'APP_SLUG', "\"${System.getenv('APP_SLUG') ?: ''}\""
     buildConfigField 'String', 'UPDATE_REPO', "\"${System.getenv('GITHUB_REPOSITORY') ?: ''}\""
@@ -29,4 +29,5 @@ dependencies {
   implementation('org.eclipse.jgit:org.eclipse.jgit.ssh.jsch:5.13.3.202401111512-r') { exclude group: 'com.jcraft' }
   implementation 'com.github.mwiede:jsch:0.2.17'
   implementation 'org.slf4j:slf4j-nop:1.7.36'
+  testImplementation 'junit:junit:4.13.2'
 }

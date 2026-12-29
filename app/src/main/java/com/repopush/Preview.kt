@@ -14,6 +14,8 @@ internal class PreviewScreen(
     private val diffs = HashMap(patches) // a later operation must not change what is on screen
     private val files = result.lines().filter { it.contains('\t') }
         .map { it.substringBefore('\t') to it.substringAfter('\t') }
+    private val pushLabel = Regex("(?m)^Push \\d+ commits? to .+$").find(result)?.value
+    private val pushCount = Regex("^Push (\\d+)").find(pushLabel.orEmpty())?.groupValues?.get(1)?.toIntOrNull() ?: 0
     private val notes = result.replace(" Tap a file to see its changes.", "")
         .lines().filter { !it.contains('\t') }.joinToString("\n").trim()
     private val screen = Dialog(activity, if (ui.dark) android.R.style.Theme_Material_NoActionBar
@@ -40,7 +42,7 @@ internal class PreviewScreen(
         top.addView(label("+${files.sumOf { count(it.second, '+') }}", 14, green, mono))
         top.addView(label("−${files.sumOf { count(it.second, '-') }}", 14, danger, mono), gap(width = -2).apply { marginStart = dp(10) })
         summary.addView(top, gap())
-        if (onCommit != null && files.isNotEmpty()) summary.addView(button("Commit & push", green) {
+        if (onCommit != null && pushCount > 0) summary.addView(button(pushLabel ?: "Commit & push", green) {
             screen.dismiss()
             onCommit.invoke()
         }, gap(10))
