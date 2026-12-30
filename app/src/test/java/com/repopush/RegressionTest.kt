@@ -1,6 +1,7 @@
 package com.repopush
 
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.transport.RefSpec
 import org.eclipse.jgit.lib.PersonIdent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -184,6 +185,20 @@ class RegressionTest {
         assertNull(drafts.load("owner/repo", "feature"))
     }
 
+    @Test fun textOnlyDraftIsMeaningfulAndBranchRenameNeverOverwritesAnotherDraft() {
+        assertTrue(hasDraftContent(0, false, "", "", "draft body", ""))
+        assertTrue(hasDraftContent(0, false, "", "", "", "commit message"))
+
+        val drafts = DraftVault<String>()
+        drafts.save("owner/repo", "feature", "source draft")
+        drafts.save("owner/repo", "renamed", "destination draft")
+        val error = runCatching { drafts.renameBranch("owner/repo", "feature", "renamed") }
+            .exceptionOrNull()
+        assertTrue(error?.message.orEmpty().contains("draft already exists"))
+        assertEquals("source draft", drafts.load("owner/repo", "feature"))
+        assertEquals("destination draft", drafts.load("owner/repo", "renamed"))
+    }
+
     @Test fun previewSeparatesEmptyExistingAndProposedCommitStates() {
         assertEquals("No changes to commit or push.", previewCommitSummary(0, false))
         assertEquals("New changes will create one commit.", previewCommitSummary(0, true))
@@ -198,10 +213,11 @@ class RegressionTest {
     }
 
     @Test fun transferredDraftIsWrittenToRepositoryKeyBeforeUnassignedKeyIsRemoved() {
-        val transfer = draftTransfer("owner/repo", "main", """{"path":"notes.txt","content":"draft"}""")
+        val serialized = """{"path":"notes.txt","content":"body","message":"change","files":["content://selected/file.txt"]}"""
+        val transfer = draftTransfer("owner/repo", "main", serialized)
         assertEquals("draft:owner/repo:main", transfer.targetKey)
         assertEquals("draft:__unassigned_draft__:", transfer.sourceKey)
-        assertTrue(transfer.serializedDraft.contains("notes.txt"))
+        assertEquals(serialized, transfer.serializedDraft)
         val savedPreferences = mutableMapOf(transfer.sourceKey to transfer.serializedDraft)
         savedPreferences[transfer.targetKey] = transfer.serializedDraft
         savedPreferences.remove(transfer.sourceKey)
@@ -209,34 +225,105 @@ class RegressionTest {
         assertFalse(savedPreferences.containsKey(transfer.sourceKey))
     }
 
-    @Test fun ignoredRequestedFilesAreReportedWithoutIncludingThemInSubset() {
+    @Test fun ignoreRulesRespectTrackedPathsParentsNestedNegationsAndExcludes() {
         val (directory, git) = repository()
         try {
-            File(directory, ".gitignore").writeText("*.tmp\n")
-            git.add().addFilepattern(".gitignore").call()
+            File(directory, "tracked.tmp").writeText("tracked")
+            git.add().addFilepattern("tracked.tmp").call()
+            File(directory, ".gitignore").writeText(
+                "*.tmp\n!keep.tmp\nignored-dir/\nnested/*.log\n"
+            )
+            File(directory, "nested").mkdirs()
+            File(directory, "nested/.gitignore").writeText("!keep.log\n")
+            git.add().addFilepattern(".gitignore").addFilepattern("nested/.gitignore")
+                .call()
             git.commit().setMessage("ignore tmp").setAuthor(PersonIdent("Test", "test@example.com"))
                 .setCommitter(PersonIdent("Test", "test@example.com")).call()
+            File(git.repository.directory, "info/exclude").writeText("excluded.dat\n")
+            val global = File(directory, "global-ignore").apply { writeText("global.dat\n") }
+            git.repository.config.setString("core", null, "excludesFile", global.absolutePath)
+            git.repository.config.save()
+
             assertEquals(
-                listOf("notes.tmp"),
-                ignoredRequestedPaths(git, listOf("save.txt", "notes.tmp"))
+                listOf("new.tmp", "ignored-dir/keep.txt", "nested/a.log", "excluded.dat", "global.dat"),
+                ignoredRequestedPaths(git, listOf(
+                    "tracked.tmp", "keep.tmp", "new.tmp", "ignored-dir/keep.txt",
+                    "nested/a.log", "nested/keep.log", "excluded.dat", "global.dat", "normal.txt"
+                ))
             )
-            File(directory, "notes.tmp").writeText("ignored")
-            File(directory, "save.txt").writeText("tracked candidate")
-            git.add().addFilepattern(".").call()
-
-            val ignored = ignoredRequestedPaths(
-                listOf("save.txt", "notes.tmp"),
-                git.status().call().ignoredNotInIndex
-            )
-            val index = git.repository.readDirCache()
-            val indexedPaths = (0 until index.entryCount).map { index.getEntry(it).pathString }
-
-            assertEquals(listOf("notes.tmp"), ignored)
-            assertFalse("notes.tmp" in indexedPaths)
-            assertTrue("save.txt" in indexedPaths)
         } finally {
             git.close()
             directory.deleteRecursively()
+        }
+    }
+
+    @Test fun ignoredSelectionStillAllowsExplicitNonIgnoredSubsetAndKeepsIgnoredInput() {
+        assertEquals(listOf("save.txt"), ignoredRequestedPaths(
+            listOf("save.txt", "notes.tmp"), setOf("notes.tmp")
+        ))
+        assertEquals(listOf("save.txt"), listOf("save.txt", "notes.tmp") - setOf("notes.tmp"))
+    }
+
+    @Test fun pushAndPreviewRefreshRefsButLocalCommitDoesNot() {
+        assertTrue(shouldRefreshRefsForCommit(push = true, preview = false))
+        assertTrue(shouldRefreshRefsForCommit(push = false, preview = true))
+        assertFalse(shouldRefreshRefsForCommit(push = false, preview = false))
+    }
+
+    @Test fun branchRenameCollisionOnLocalOnlyBranchDoesNotChangeLocalRemoteRefs() {
+        val remoteDirectory = Files.createTempDirectory("ezypush-remote").toFile()
+        val seedDirectory = Files.createTempDirectory("ezypush-seed").toFile()
+        val cloneDirectory = Files.createTempDirectory("ezypush-clone").toFile()
+        val remote = Git.init().setDirectory(remoteDirectory).setBare(true).call()
+        val seed = Git.init().setDirectory(seedDirectory).call()
+        var clone: Git? = null
+        try {
+            val base = commit(seed, "base.txt", "base")
+            val main = seed.repository.branch
+            seed.branchCreate().setName("feature").setStartPoint(base).call()
+            seed.push().setRemote(remoteDirectory.toURI().toString()).setRefSpecs(
+                RefSpec("refs/heads/$main:refs/heads/$main"),
+                RefSpec("refs/heads/feature:refs/heads/feature")
+            ).call()
+            val checkout = Git.cloneRepository().setURI(remoteDirectory.toURI().toString())
+                .setDirectory(cloneDirectory).call()
+            clone = checkout
+            checkout.checkout().setCreateBranch(true).setName("feature").setStartPoint("origin/feature").call()
+            checkout.branchCreate().setName("renamed").setStartPoint("feature").call()
+
+            val featureId = checkout.repository.resolve("refs/heads/feature").name
+            val conflictingLocalId = checkout.repository.resolve("refs/heads/renamed").name
+            val beforeRemoteFeature = remote.repository.resolve("refs/heads/feature").name
+            val error = runCatching { requireAvailableBranchRename(checkout, "feature", "renamed") }
+                .exceptionOrNull()
+
+            assertTrue(error?.message.orEmpty().contains("local branch named renamed"))
+            assertEquals(featureId, checkout.repository.resolve("refs/heads/feature").name)
+            assertEquals(conflictingLocalId, checkout.repository.resolve("refs/heads/renamed").name)
+            assertEquals(beforeRemoteFeature, remote.repository.resolve("refs/heads/feature").name)
+            assertNull(remote.repository.resolve("refs/heads/renamed"))
+
+            checkout.branchDelete().setBranchNames("renamed").call()
+            seed.branchCreate().setName("renamed").setStartPoint(base).call()
+            seed.push().setRemote(remoteDirectory.toURI().toString())
+                .setRefSpecs(RefSpec("refs/heads/renamed:refs/heads/renamed")).call()
+            checkout.fetch().call()
+            val beforeRemoteRename = remote.repository.resolve("refs/heads/renamed").name
+            val remoteConflict = runCatching {
+                requireAvailableBranchRename(checkout, "feature", "renamed")
+            }.exceptionOrNull()
+            assertTrue(remoteConflict?.message.orEmpty().contains("already exists on GitHub"))
+            assertNull(checkout.repository.resolve("refs/heads/renamed"))
+            assertEquals(featureId, checkout.repository.resolve("refs/heads/feature").name)
+            assertEquals(beforeRemoteFeature, remote.repository.resolve("refs/heads/feature").name)
+            assertEquals(beforeRemoteRename, remote.repository.resolve("refs/heads/renamed").name)
+        } finally {
+            clone?.close()
+            seed.close()
+            remote.close()
+            cloneDirectory.deleteRecursively()
+            seedDirectory.deleteRecursively()
+            remoteDirectory.deleteRecursively()
         }
     }
 

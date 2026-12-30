@@ -17,6 +17,9 @@
 - Staging copies are also removed when an activity is destroyed during import or review.
 - Branch rename and deletion update only local refs and checkout; they no longer remove the entire repository folder.
 - Added regressions for draft transfer, ignored paths, active drafts, ZIP snapshots, separate typed drafts, staging cleanup and local branch safety.
+- Ignore checks now honor index entries, nested `.gitignore` rules, negation, repository excludes and the configured global excludes file.
+- Branch renames preflight local and fetched remote ref conflicts, drafts move rather than copy, and first-repository selection uses one saved draft snapshot.
+- Preview and push refresh remote refs before ignore checks; local-only commits remain offline.
 
 ## 3.11
 

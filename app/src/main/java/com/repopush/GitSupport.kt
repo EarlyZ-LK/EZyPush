@@ -82,6 +82,22 @@ internal fun updateLocalBranchAfterRemoteChange(
     }
 }
 
+internal fun requireAvailableBranchRename(git: Git, from: String, to: String) {
+    val repository = git.repository
+    require(org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/$to")) {
+        "That branch name is not allowed."
+    }
+    check(repository.findRef("refs/remotes/origin/$from") != null) {
+        "Branch $from is not on GitHub."
+    }
+    check(repository.findRef("refs/remotes/origin/$to") == null) {
+        "Branch $to already exists on GitHub."
+    }
+    check(repository.findRef("refs/heads/$to") == null) {
+        "A local branch named $to already exists. Rename or delete it before continuing."
+    }
+}
+
 internal fun pushActionLabel(commitCount: Int, branch: String): String {
     val noun = if (commitCount == 1) "commit" else "commits"
     return "Push $commitCount $noun to $branch"

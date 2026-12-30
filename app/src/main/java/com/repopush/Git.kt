@@ -319,10 +319,11 @@ class Repo(base: File, val name: String, private val github: GitHub) {
 
     fun fetch(wanted: String?): String = sync(wanted).use { "Fetched. " + summary(it) }
 
-    fun ignoredDestinations(wanted: String?, paths: List<String>): List<String> =
-        sync(wanted, fetch = false).use { git ->
-            ignoredRequestedPaths(git, paths)
-        }
+    fun ignoredDestinations(
+        wanted: String?, paths: List<String>, refreshRemote: Boolean = false
+    ): List<String> = sync(wanted, fetch = refreshRemote).use { git ->
+        ignoredRequestedPaths(git, paths)
+    }
 
     /** Local commits and changed files compared with GitHub. */
     fun pending(wanted: String?): String = sync(wanted).use { git ->
@@ -424,9 +425,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             }
             val specs = mutableListOf<RefSpec>()
             if (to != null) {
-                check(org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/$to")) { "That branch name is not allowed." }
-                check(repo.resolve("refs/remotes/origin/$to") == null) { "Branch $to already exists." }
-                check(repo.resolve("refs/remotes/origin/$from") != null) { "Branch $from is not on GitHub." }
+                requireAvailableBranchRename(git, from, to)
                 specs.add(RefSpec("refs/remotes/origin/$from:refs/heads/$to"))
             }
             if (delete) specs.add(RefSpec(":refs/heads/$from"))

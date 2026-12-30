@@ -419,12 +419,23 @@ class MainActivity : Activity() {
             .filter { it.isNotEmpty() }.toSet()
 
     private fun select(name: String) {
-        val unassigned = if (selected.isEmpty()) loadDraft(UNASSIGNED_DRAFT_KEY, null) else null
-        fun applySelection(useUnassigned: Boolean) {
-            if (selected != name) saveDraft()
+        val unassigned = if (selected.isEmpty()) {
+            currentDraft().also { draft ->
+                drafts.save(UNASSIGNED_DRAFT_KEY, null, draft)
+                val saved = prefs.edit()
+                    .putString(draftPreferenceKey(UNASSIGNED_DRAFT_KEY, null), draft.toJson())
+                    .commit()
+                if (!saved) {
+                    notifyUser("Could not save your current draft. It has not been moved.", true)
+                    return
+                }
+            }
+        } else null
+        fun applySelection(useUnassigned: Boolean, snapshot: CommitDraft?) {
+            if (selected.isNotEmpty() && selected != name) saveDraft()
             val targetBranch = prefs.getString("branch:$name", null)
-            if (useUnassigned && unassigned != null) {
-                val transfer = draftTransfer(name, targetBranch, unassigned.toJson())
+            if (useUnassigned && snapshot != null) {
+                val transfer = draftTransfer(name, targetBranch, snapshot.toJson())
                 val saved = prefs.edit()
                     .putString("repo", name)
                     .putString(transfer.targetKey, transfer.serializedDraft)
@@ -442,7 +453,7 @@ class MainActivity : Activity() {
                 checkedOutRepository = ""
                 checkedOutBranch = null
                 val draft = if (useUnassigned) {
-                    unassigned?.also {
+                    snapshot?.also {
                         drafts.save(selected, branch, it)
                         drafts.removeRepository(UNASSIGNED_DRAFT_KEY)
                     } ?: loadDraft(selected, branch)
@@ -454,25 +465,24 @@ class MainActivity : Activity() {
             refreshTargets()
             refreshRepos()
         }
-        if (selected.isEmpty()) saveDraft()
         if (unassigned?.let(::draftHasMeaningfulContent) == true) {
             with(ui) {
                 dialog("Keep your current draft?")
                     .setMessage("You prepared changes before selecting a repository. Use them in $name?")
-                    .setPositiveButton("Use current draft") { _, _ -> applySelection(true) }
-                    .setNeutralButton("Start empty") { _, _ -> applySelection(false) }
+                    .setPositiveButton("Use current draft") { _, _ -> applySelection(true, unassigned) }
+                    .setNeutralButton("Start empty") { _, _ -> applySelection(false, unassigned) }
                     .setNegativeButton("Cancel", null)
                     .present()
             }
         } else {
-            applySelection(false)
+            applySelection(false, unassigned)
         }
     }
 
     private fun draftHasMeaningfulContent(draft: CommitDraft): Boolean =
-        draft.files.isNotEmpty() || draft.zip != null || draft.folder.isNotBlank() ||
-            draft.path.isNotBlank() || draft.content.isNotBlank() ||
-            draft.message.isNotBlank()
+        hasDraftContent(
+            draft.files.size, draft.zip != null, draft.folder, draft.path, draft.content, draft.message
+        )
 
     private fun refreshTargets() {
         refreshRepositoryPanels()
@@ -883,6 +893,11 @@ class MainActivity : Activity() {
         val name = selected
         val savedOrLiveDraft = if (repo.name == selected && branch == from) currentDraft()
             else loadDraft(name, from)
+        if (to != null && delete &&
+            (drafts.hasBranch(name, to) || prefs.contains(draftPreferenceKey(name, to)))) {
+            notifyUser("A saved draft already exists for $to. Resolve that draft before renaming this branch.", true)
+            return
+        }
         if (repo.name == selected && branch == from) saveDraft()
         perform("Updating branches…") {
             val done = repo.editBranch(target, from, to, delete)
@@ -895,9 +910,16 @@ class MainActivity : Activity() {
                 } else {
                     saveDraft()
                     if (change == BranchChange.RENAME) {
-                        (savedOrLiveDraft ?: loadDraft(name, from))?.let {
-                            drafts.save(name, to, it)
-                            prefs.edit().putString(draftPreferenceKey(name, to), it.toJson()).apply()
+                        val draftToMove = savedOrLiveDraft ?: loadDraft(name, from)
+                        if (draftToMove != null) {
+                            if (!drafts.hasBranch(name, from)) drafts.save(name, from, draftToMove)
+                            drafts.renameBranch(name, from, to)
+                            prefs.edit()
+                                .putString(draftPreferenceKey(name, to), draftToMove.toJson())
+                                .remove(draftPreferenceKey(name, from))
+                                .apply()
+                        } else {
+                            prefs.edit().remove(draftPreferenceKey(name, from)).apply()
                         }
                     }
                     if (current == from) {
@@ -923,8 +945,6 @@ class MainActivity : Activity() {
                                 notifyUser("The draft was preserved under its deleted branch name. Re-create $from to restore it.")
                         } else {
                             prefs.edit().putString("branch:$name", to).apply()
-                            prefs.edit().remove(draftPreferenceKey(name, from)).apply()
-                            drafts.removeBranch(name, from)
                             restoreDraft(loadDraft(name, to))
                         }
                         showChosen()
@@ -1119,11 +1139,6 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun dropStaging() {
-        staged?.deleteRecursively()
-        staged = null
-    }
-
     private fun submit(preview: Boolean = false, push: Boolean = false) {
         if (busy) return
         dropStaging()
@@ -1253,7 +1268,10 @@ class MainActivity : Activity() {
             var keep = false
             try {
                 val uniqueDestinations = destinations.distinct()
-                val ignored = repo.ignoredDestinations(prepared.branch, uniqueDestinations)
+                val ignored = repo.ignoredDestinations(
+                    prepared.branch, uniqueDestinations,
+                    refreshRemote = shouldRefreshRefsForCommit(prepared.push, prepared.preview)
+                )
                 if (ignored.isNotEmpty()) {
                     if (uniqueDestinations.all { it in ignored }) {
                         postResult { notifyUser("All selected files are ignored by .gitignore. Nothing was committed.", true) }

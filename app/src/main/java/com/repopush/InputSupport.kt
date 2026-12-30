@@ -30,18 +30,29 @@ internal class DraftVault<T> {
     }
 
     fun renameBranch(repository: String, from: String, to: String) {
-        val draft = drafts[DraftKey(repository, from)] ?: return
-        drafts.remove(DraftKey(repository, from))
-        drafts[DraftKey(repository, to)] = draft
+        val source = DraftKey(repository, from)
+        val destination = DraftKey(repository, to)
+        val draft = drafts[source] ?: return
+        check(!drafts.containsKey(destination)) { "A draft already exists for $to." }
+        drafts.remove(source)
+        drafts[destination] = draft
     }
 
     fun removeBranch(repository: String, branch: String) {
         drafts.remove(DraftKey(repository, branch))
     }
+
+    fun hasBranch(repository: String, branch: String): Boolean =
+        drafts.containsKey(DraftKey(repository, branch))
 }
 
 internal fun missingWrittenFilePath(content: String, path: String, included: Boolean = true): Boolean =
     included && content.isNotEmpty() && path.isBlank()
+
+internal fun hasDraftContent(
+    fileCount: Int, hasZip: Boolean, folder: String, path: String, content: String, message: String
+): Boolean = fileCount > 0 || hasZip || folder.isNotBlank() || path.isNotBlank() ||
+    content.isNotBlank() || message.isNotBlank()
 
 internal fun ignoredRequestedPaths(requested: List<String>, ignored: Set<String>): List<String> {
     val normalized = ignored.map { it.replace('\\', '/').trimEnd('/') }.toSet()
@@ -55,9 +66,53 @@ internal fun ignoredRequestedPaths(requested: List<String>, ignored: Set<String>
 
 internal fun ignoredRequestedPaths(git: Git, requested: List<String>): List<String> {
     if (requested.isEmpty()) return emptyList()
-    val ignored = git.checkIgnore().addPath(*requested.toTypedArray()).call()
-        .map { it.path }.toSet()
-    return ignoredRequestedPaths(requested, ignored)
+    val repository = git.repository
+    val root = repository.workTree.canonicalFile
+    val index = repository.readDirCache()
+    val cache = mutableMapOf<File, org.eclipse.jgit.ignore.IgnoreNode>()
+    fun rules(file: File) = cache.getOrPut(file) {
+        org.eclipse.jgit.ignore.IgnoreNode().also { node ->
+            if (file.isFile)
+                file.inputStream().buffered().use { node.parse(it) }
+        }
+    }
+    val excludes = rules(File(repository.directory, "info/exclude"))
+    val global = repository.config.getString("core", null, "excludesFile")
+        ?.takeIf { it.isNotBlank() }?.let { name ->
+            val expanded = when {
+                name == "~" -> repository.fs.userHome()
+                name.startsWith("~/") -> File(repository.fs.userHome(), name.drop(2))
+                else -> File(name)
+            }
+            rules(if (expanded.isAbsolute) expanded else File(repository.fs.userHome(), name))
+        }
+
+    fun isIgnored(rawPath: String): Boolean {
+        val target = File(root, rawPath).canonicalFile
+        require(target.path.startsWith(root.path + File.separator)) { "Bad path: $rawPath" }
+        val path = target.relativeTo(root).invariantSeparatorsPath
+        if (index.getEntry(path) != null) return false
+
+        val parts = path.split('/')
+        val parentRules = mutableListOf<Pair<String, org.eclipse.jgit.ignore.IgnoreNode>>()
+        var directory = root
+        var prefix = ""
+        for ((indexInPath, part) in parts.withIndex()) {
+            parentRules += prefix to rules(File(directory, ".gitignore"))
+            val candidate = prefix + part
+            val isDirectory = indexInPath < parts.lastIndex
+            val decision = parentRules.asReversed().firstNotNullOfOrNull { (base, node) ->
+                node.checkIgnored(candidate.removePrefix(base), isDirectory)
+            } ?: excludes.checkIgnored(candidate, isDirectory)
+                ?: global?.checkIgnored(candidate, isDirectory)
+            if (decision == true) return true
+            directory = File(directory, part)
+            prefix = "$candidate/"
+        }
+        return false
+    }
+
+    return requested.distinct().filter(::isIgnored)
 }
 
 internal fun captureInputSnapshot(destination: File, openInput: () -> InputStream?, errorMessage: String) {
@@ -69,6 +124,8 @@ internal fun captureInputSnapshot(destination: File, openInput: () -> InputStrea
 
 internal fun <T> activeOrSavedDraft(isActiveBranch: Boolean, liveDraft: T, savedDraft: T?): T? =
     if (isActiveBranch) liveDraft else savedDraft
+
+internal fun shouldRefreshRefsForCommit(push: Boolean, preview: Boolean): Boolean = push || preview
 
 internal data class DraftTransfer(val targetKey: String, val serializedDraft: String, val sourceKey: String)
 
