@@ -61,6 +61,27 @@ internal fun discardBranchCommits(git: Git, branch: String, remote: ObjectId) {
     )) { "Could not update local branch $branch: ${update.result}" }
 }
 
+internal fun updateLocalBranchAfterRemoteChange(
+    git: Git,
+    from: String,
+    to: String?,
+    delete: Boolean,
+    fallback: String?
+) {
+    val repository = git.repository
+    if (to != null && delete && repository.findRef("refs/heads/$from") != null) {
+        git.branchRename().setOldName(from).setNewName(to).call()
+    } else if (delete && repository.findRef("refs/heads/$from") != null) {
+        if (repository.branch == from) {
+            val checkout = git.checkout().setName(checkNotNull(fallback))
+            if (repository.findRef("refs/heads/$fallback") == null)
+                checkout.setCreateBranch(true).setStartPoint("origin/$fallback")
+            checkout.call()
+        }
+        git.branchDelete().setBranchNames(from).setForce(true).call()
+    }
+}
+
 internal fun pushActionLabel(commitCount: Int, branch: String): String {
     val noun = if (commitCount == 1) "commit" else "commits"
     return "Push $commitCount $noun to $branch"

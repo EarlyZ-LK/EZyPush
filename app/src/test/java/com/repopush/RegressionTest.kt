@@ -8,8 +8,11 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 
 class RegressionTest {
     private fun repository(): Pair<File, Git> {
@@ -192,5 +195,138 @@ class RegressionTest {
             "Existing local commits: 2 plus 1 proposed new commit.",
             previewCommitSummary(2, true)
         )
+    }
+
+    @Test fun transferredDraftIsWrittenToRepositoryKeyBeforeUnassignedKeyIsRemoved() {
+        val transfer = draftTransfer("owner/repo", "main", """{"path":"notes.txt","content":"draft"}""")
+        assertEquals("draft:owner/repo:main", transfer.targetKey)
+        assertEquals("draft:__unassigned_draft__:", transfer.sourceKey)
+        assertTrue(transfer.serializedDraft.contains("notes.txt"))
+        val savedPreferences = mutableMapOf(transfer.sourceKey to transfer.serializedDraft)
+        savedPreferences[transfer.targetKey] = transfer.serializedDraft
+        savedPreferences.remove(transfer.sourceKey)
+        assertEquals(transfer.serializedDraft, savedPreferences[transfer.targetKey])
+        assertFalse(savedPreferences.containsKey(transfer.sourceKey))
+    }
+
+    @Test fun ignoredRequestedFilesAreReportedWithoutIncludingThemInSubset() {
+        val (directory, git) = repository()
+        try {
+            File(directory, ".gitignore").writeText("*.tmp\n")
+            git.add().addFilepattern(".gitignore").call()
+            git.commit().setMessage("ignore tmp").setAuthor(PersonIdent("Test", "test@example.com"))
+                .setCommitter(PersonIdent("Test", "test@example.com")).call()
+            assertEquals(
+                listOf("notes.tmp"),
+                ignoredRequestedPaths(git, listOf("save.txt", "notes.tmp"))
+            )
+            File(directory, "notes.tmp").writeText("ignored")
+            File(directory, "save.txt").writeText("tracked candidate")
+            git.add().addFilepattern(".").call()
+
+            val ignored = ignoredRequestedPaths(
+                listOf("save.txt", "notes.tmp"),
+                git.status().call().ignoredNotInIndex
+            )
+            val index = git.repository.readDirCache()
+            val indexedPaths = (0 until index.entryCount).map { index.getEntry(it).pathString }
+
+            assertEquals(listOf("notes.tmp"), ignored)
+            assertFalse("notes.tmp" in indexedPaths)
+            assertTrue("save.txt" in indexedPaths)
+        } finally {
+            git.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun activeBranchDeletionWarningUsesLiveDraftAndCancelKeepsIt() {
+        val live = "draft typed while branch is active"
+        val saved = "older saved draft"
+        assertEquals(live, activeOrSavedDraft(true, live, saved))
+        assertEquals(saved, activeOrSavedDraft(false, live, saved))
+    }
+
+    @Test fun zipImportOpensChangingProviderOnceAndUsesCapturedBytesForDestinationsAndContent() {
+        val root = Files.createTempDirectory("ezypush-zip-snapshot").toFile()
+        try {
+            fun zipBytes(value: String): ByteArray {
+                val output = java.io.ByteArrayOutputStream()
+                ZipOutputStream(output).use { zip ->
+                    zip.putNextEntry(ZipEntry("package/notes.txt"))
+                    zip.write(value.toByteArray())
+                    zip.closeEntry()
+                }
+                return output.toByteArray()
+            }
+            val snapshot = File(root, "snapshot.zip")
+            var opens = 0
+            val providerVersions = listOf("reviewed bytes", "changed bytes", "third-open bytes").map { zipBytes(it) }
+            captureInputSnapshot(snapshot, {
+                ByteArrayInputStream(providerVersions[opens++])
+            }, "provider unavailable")
+            val staged = stageZipSnapshot(snapshot, File(root, "sources").apply { mkdirs() }, "", true) {}
+
+            assertEquals(listOf("notes.txt"), staged.map { it.path })
+            assertEquals("reviewed bytes", staged.single().source.readText())
+            assertEquals(listOf("notes.txt"), duplicateDestinations(root, staged.map { it.path } + "notes.txt"))
+            assertEquals(1, opens)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun removingWrittenPathExcludesTextFromValidationButKeepsNormalValidation() {
+        assertFalse(missingWrittenFilePath("kept separately", "", included = false))
+        assertTrue(missingWrittenFilePath("active content", ""))
+        assertFalse(missingWrittenFilePath("active content", "notes/draft.txt"))
+    }
+
+    @Test fun interruptedOperationCanRemoveItsStagingDirectory() {
+        val staging = Files.createTempDirectory("ezypush-staging").toFile()
+        File(staging, "partial").writeText("incomplete")
+        cleanupStaging(staging)
+        assertFalse(staging.exists())
+    }
+
+    @Test fun deletingCheckedOutBranchKeepsRepositoryAndChecksOutFallback() {
+        val (directory, git) = repository()
+        try {
+            commit(git, "base.txt", "base")
+            val fallback = git.repository.branch
+            git.branchCreate().setName("feature").call()
+            git.checkout().setName("feature").call()
+
+            updateLocalBranchAfterRemoteChange(git, "feature", null, true, fallback)
+
+            assertEquals(fallback, git.repository.branch)
+            assertNull(git.repository.findRef("refs/heads/feature"))
+            assertTrue(File(directory, ".git").isDirectory)
+            assertEquals("base", File(directory, "base.txt").readText())
+        } finally {
+            git.close()
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun renamingCheckedOutBranchPreservesItsWorkingCopy() {
+        val (directory, git) = repository()
+        try {
+            commit(git, "base.txt", "base")
+            git.branchCreate().setName("feature").call()
+            git.checkout().setName("feature").call()
+            File(directory, "feature.txt").writeText("feature work")
+
+            updateLocalBranchAfterRemoteChange(git, "feature", "renamed", true, null)
+
+            assertEquals("renamed", git.repository.branch)
+            assertNull(git.repository.findRef("refs/heads/feature"))
+            assertNotNull(git.repository.findRef("refs/heads/renamed"))
+            assertEquals("feature work", File(directory, "feature.txt").readText())
+            assertTrue(File(directory, ".git").isDirectory)
+        } finally {
+            git.close()
+            directory.deleteRecursively()
+        }
     }
 }

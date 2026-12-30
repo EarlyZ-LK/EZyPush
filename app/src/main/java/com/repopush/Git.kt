@@ -319,6 +319,11 @@ class Repo(base: File, val name: String, private val github: GitHub) {
 
     fun fetch(wanted: String?): String = sync(wanted).use { "Fetched. " + summary(it) }
 
+    fun ignoredDestinations(wanted: String?, paths: List<String>): List<String> =
+        sync(wanted, fetch = false).use { git ->
+            ignoredRequestedPaths(git, paths)
+        }
+
     /** Local commits and changed files compared with GitHub. */
     fun pending(wanted: String?): String = sync(wanted).use { git ->
         val repo = git.repository
@@ -328,6 +333,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         val files = repo.newObjectReader().use { reader ->
             changes(git, remote, CanonicalTreeParser(null, reader, repo.resolve(head.name + "^{tree}")))
         }
+
         val merge = comparison.incoming.isNotEmpty() && comparison.outgoing.isNotEmpty()
         "Destination: ${repo.branch}\n" +
             "Outgoing commits: ${comparison.outgoing.size}\n" +
@@ -397,6 +403,14 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     fun editBranch(wanted: String?, from: String, to: String?, delete: Boolean): String {
         sync(wanted).use { git ->
             val repo = git.repository
+            val wasCheckedOut = repo.branch == from
+            val fallback = if (delete && wasCheckedOut) {
+                val names = repo.refDatabase.getRefsByPrefix("refs/remotes/origin/")
+                    .map { it.name.removePrefix("refs/remotes/origin/") }
+                    .filter { it.isNotBlank() && it != "HEAD" && it != from }
+                check(names.isNotEmpty()) { "Create another remote branch before deleting the checked-out branch." }
+                wanted?.takeIf { it in names } ?: names.firstOrNull { it == "main" } ?: names.first()
+            } else null
             if (delete) {
                 // The local copy is rebuilt afterwards, so refuse if that would lose commits
                 val remotes = repo.refDatabase.getRefsByPrefix("refs/remotes/origin/").mapNotNull { it.objectId }
@@ -420,8 +434,8 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             val push = git.push().setTransportConfigCallback(auth).setRefSpecs(specs).setAtomic(specs.size > 1)
             for (result in push.call()) for (u in result.remoteUpdates)
                 check(u.status == RemoteRefUpdate.Status.OK) { "GitHub refused: ${u.status} ${u.message ?: ""}" }
+            updateLocalBranchAfterRemoteChange(git, from, to, delete, fallback)
         }
-        if (delete) work.deleteRecursively()
         return if (!delete) "Created $to." else if (to != null) "Renamed $from to $to." else "Deleted $from."
     }
 
@@ -591,6 +605,13 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                 apply(work)
                 git.add().addFilepattern(".").call()
                 git.add().setUpdate(true).addFilepattern(".").call()
+                val ignored = ignoredRequestedPaths(
+                    destinations,
+                    git.status().call().ignoredNotInIndex
+                )
+                check(ignored.isEmpty()) {
+                    "Git ignored these requested files: ${ignored.joinToString(", ")}. Nothing was committed."
+                }
                 val changed = !git.status().call().isClean
                 val existing = unpushed(git)
                 val action = commitAction(changed, push, existing.size)

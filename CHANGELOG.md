@@ -3,12 +3,20 @@
 ## 3.13
 
 - A rejected push keeps the commit, working files and a clean tree.
-- Branch rename moves the draft; branch creation no longer does; deleting any branch removes its draft.
+- Branch rename moves the draft; branch creation no longer copies it; deletion lets users keep or discard the draft.
 - Confirming a review commits the reviewed copy, and asks for a new review if inputs or the branch changed.
 - Typed text is kept when the first repository is chosen.
 - File rename and delete work during push review.
 - Temporary import copies are removed on cancel, failure, replacement and at startup.
 - File and ZIP import runs in the background.
+- First-repository draft transfer now persists the destination draft and removes the unassigned copy atomically.
+- Ignored requested files are identified before commit; users may explicitly commit the remaining inputs without losing ignored inputs.
+- Active-branch deletion warnings include live typed content and offer draft preservation.
+- ZIP import is based on one captured archive copy, so duplicate checks and imported bytes match.
+- Removing written-file inputs offers to keep typed text separately or discard it.
+- Staging copies are also removed when an activity is destroyed during import or review.
+- Branch rename and deletion update only local refs and checkout; they no longer remove the entire repository folder.
+- Added regressions for draft transfer, ignored paths, active drafts, ZIP snapshots, separate typed drafts, staging cleanup and local branch safety.
 
 ## 3.11
 
