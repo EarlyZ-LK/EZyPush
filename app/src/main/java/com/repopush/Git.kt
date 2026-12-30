@@ -169,9 +169,17 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         }
     }
 
+    /** Set by preview(); set expectedState to refuse a commit if the branch moved since that review. */
+    var reviewedState: String? = null
+    var expectedState: String? = null
+
+    private fun state(git: Git) = "${git.repository.branch}|${git.repository.resolve("HEAD")?.name}|" +
+        git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.name
+
     /** Applies the changes to the local copy, lists them, then undoes them. */
     fun preview(wanted: String?, paths: List<String>, apply: (File) -> Unit): String {
         sync(wanted).use { git ->
+            reviewedState = state(git)
             val branch = git.repository.branch
             val backupRoot = java.nio.file.Files.createTempDirectory(
                 work.parentFile.toPath(), ".preview-"
@@ -191,7 +199,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                         val backup = if (file.exists()) {
                             check(file.isFile) { "$path is not a file." }
                             File(backupRoot, index.toString()).also {
-                                check(file.renameTo(it)) { "Could not safely preview $path." }
+                                file.copyTo(it)
                             }
                         } else null
                         snapshots[file.path] = file to backup
@@ -560,10 +568,14 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     fun commitAndPush(message: String, author: String, email: String, wanted: String?, push: Boolean,
                       destinations: List<String>, apply: (File) -> Unit): String {
         sync(wanted, fetch = push).use { git ->
+            check(expectedState == null || expectedState == state(git)) {
+                "The branch changed since your review. Review again."
+            }
             val backupRoot = java.nio.file.Files.createTempDirectory(work.parentFile.toPath(), ".ezypush-import-").toFile()
             val snapshots = linkedMapOf<String, File?>()
             val base = work.canonicalPath + java.io.File.separator
-            try {
+            // Only staging and committing roll back. A rejected push keeps the commit and its files.
+            val commit: RevCommit? = try {
                 destinations.distinct().forEachIndexed { index, relative ->
                     val file = java.io.File(work, relative).canonicalFile
                     require(file.path.startsWith(base) &&
@@ -584,18 +596,11 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                 val action = commitAction(changed, push, existing.size)
                 if (action == CommitAction.NO_CHANGES)
                     throw IllegalStateException("Nothing changed, so nothing to commit.")
-                if (action == CommitAction.PUSH_EXISTING) {
-                    backupRoot.deleteRecursively()
-                    return sendAfterCommit(git)
-                }
-                val commit = git.commit().setMessage(message).setAuthor(author, email)
-                    .setCommitter(author, email).call()
-                if (!push) {
-                    backupRoot.deleteRecursively()
-                    return "Committed ${commit.name.take(7)} locally. " + summary(git)
-                }
+                val made = if (action == CommitAction.PUSH_EXISTING) null
+                    else git.commit().setMessage(message).setAuthor(author, email)
+                        .setCommitter(author, email).call()
                 backupRoot.deleteRecursively()
-                return sendAfterCommit(git, commit)
+                made
             } catch (error: Throwable) {
                 var restoreError: Throwable? = null
                 fun remember(value: Throwable) {
@@ -624,6 +629,8 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                     error.message.orEmpty().startsWith("Nothing changed")) return error.message.orEmpty()
                 throw error
             }
+            if (!push) return "Committed ${commit?.name?.take(7)} locally. " + summary(git)
+            return sendAfterCommit(git, commit)
         }
     }
 }

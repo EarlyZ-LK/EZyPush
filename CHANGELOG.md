@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.13
+
+- A rejected push keeps the commit, working files and a clean tree.
+- Branch rename moves the draft; branch creation no longer does; deleting any branch removes its draft.
+- Confirming a review commits the reviewed copy, and asks for a new review if inputs or the branch changed.
+- Typed text is kept when the first repository is chosen.
+- File rename and delete work during push review.
+- Temporary import copies are removed on cancel, failure, replacement and at startup.
+- File and ZIP import runs in the background.
+
 ## 3.11
 
 - Made local-commit discard branch-scoped, blocked it when the remote branch is missing, and added a commit/file review before confirmation.

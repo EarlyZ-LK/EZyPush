@@ -61,3 +61,12 @@ internal fun branchTargetLabel(target: String, checkedOut: String?): String =
 
 internal fun accessLabel(signedIn: Boolean, coversRepository: Boolean): String =
     if (signedIn && coversRepository) "Access: GitHub sign-in" else "Access: deploy key"
+
+internal enum class BranchChange { CREATE, RENAME, DELETE }
+
+/** A rename is sent as "create the new name and delete the old one". */
+internal fun branchChange(to: String?, delete: Boolean): BranchChange = when {
+    to == null -> BranchChange.DELETE
+    delete -> BranchChange.RENAME
+    else -> BranchChange.CREATE
+}

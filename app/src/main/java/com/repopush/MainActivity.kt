@@ -99,6 +99,9 @@ class MainActivity : Activity() {
             else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(state)
         System.setProperty("user.home", filesDir.path)
+        // Remove import copies left behind if the app was closed during a review
+        if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("ezypush-import-") }
+            ?.forEach { it.deleteRecursively() }
         ui = Ui(this, dark)
         window.statusBarColor = ui.canvas
         window.navigationBarColor = ui.surface
@@ -417,6 +420,7 @@ class MainActivity : Activity() {
             refreshTargets()
             refreshRepos()
         }
+        if (selected.isEmpty()) saveDraft()
         val unassigned = if (selected.isEmpty()) loadDraft(UNASSIGNED_DRAFT_KEY, null) else null
         if (unassigned?.let(::draftHasMeaningfulContent) == true) {
             with(ui) {
@@ -819,26 +823,29 @@ class MainActivity : Activity() {
         perform("Updating branches…") {
             val done = repo.editBranch(target, from, to, delete)
             postResult {
-                if (to != null && !delete) {
-                    saveDraft()
-                    drafts.renameBranch(name, from, to)
-                    val saved = prefs.getString("draft:$name:$from", null)
-                    if (saved != null) {
-                        prefs.edit().putString("draft:$name:$to", saved)
-                            .remove("draft:$name:$from").apply()
-                    }
-                    if (target == from) switchTargetBranch(name, to)
-                    else refreshTargets()
-                } else if (delete && target == from) {
-                    val draft = loadDraft(name, from)
-                    if (draft?.let(::draftHasMeaningfulContent) == true) {
-                        prefs.edit().remove(draftPreferenceKey(name, from)).apply()
-                        drafts.removeBranch(name, from)
-                        switchTargetBranch(name, null, discardDraft = true)
-                    } else {
-                        switchTargetBranch(name, null)
-                    }
+                val change = branchChange(to, delete)
+                val current = branch ?: target
+                if (change == BranchChange.CREATE) {
+                    // The source keeps its draft; the new branch starts with its own
+                    if (current == from) switchTargetBranch(name, to) else refreshTargets()
                 } else {
+                    saveDraft()
+                    if (change == BranchChange.RENAME) {
+                        loadDraft(name, from)?.let {
+                            drafts.save(name, to, it)
+                            prefs.edit().putString(draftPreferenceKey(name, to), it.toJson()).apply()
+                        }
+                    }
+                    prefs.edit().remove(draftPreferenceKey(name, from)).apply()
+                    drafts.removeBranch(name, from!!)
+                    if (current == from) {
+                        prefs.edit().apply {
+                            if (to == null) remove("branch:$name") else putString("branch:$name", to)
+                        }.apply()
+                        restoreDraft(loadDraft(name, to))
+                        showChosen()
+                        output.text = ""
+                    }
                     refreshTargets()
                 }
             }
@@ -987,7 +994,16 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun submit(preview: Boolean = false, push: Boolean = false, replaceDuplicates: Boolean = false, reviewed: Boolean = false) {
+    private var staged: File? = null
+
+    private fun dropStaging() {
+        staged?.deleteRecursively()
+        staged = null
+    }
+
+    private fun submit(preview: Boolean = false, push: Boolean = false, replaceDuplicates: Boolean = false) {
+        if (busy) return
+        dropStaging()
         val files = picked
         val fileNames = renamedFiles
         val archive = zip
@@ -1017,71 +1033,78 @@ class MainActivity : Activity() {
         val msg = message.text.toString().ifBlank { "Update from phone" }
         val who = prefs.getString("author", "").orEmpty().ifBlank { "EZyPush" }
         val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
-        val staging = try {
-            java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "ezypush-import-").toFile()
-        } catch (error: Throwable) {
-            notifyUser("Import failed: could not create temporary storage. ${error.message}", true)
-            return
-        }
-        try {
-            archive?.let { unzip(it, staging, dir, stripTop) }
-            for (uri in files) {
-                val name = listOf(dir, fileNames[uri] ?: nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/")
-                target(staging, name).outputStream().use { out ->
-                    contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
-                }
-            }
-            if (filePath.isNotEmpty()) target(staging, filePath).writeText(body)
-        } catch (error: Throwable) {
-            staging.deleteRecursively()
-            notifyUser("Import failed because a selected file could not be read. Choose the file again and retry. ${error.message}", true)
-            return
-        }
-        val stagedDestinations = staging.walkTopDown().filter { it.isFile }
-            .map { it.canonicalFile.path.removePrefix(staging.canonicalPath + File.separator).replace('\\', '/') }
-            .toList()
-        fun applyChanges(root: File) {
-            for (relative in stagedDestinations) {
-                val source = File(staging, relative)
-                val destination = target(root, relative)
-                destination.outputStream().use { out -> source.inputStream().use { it.copyTo(out) } }
-            }
-        }
+        val inputs = currentDraft()
+        val repoName = selected
         val progress = when {
-            preview -> "Preparing preview…"
-            push -> "Committing and pushing…"
-            else -> "Committing locally…"
+            preview || push -> "Importing files and preparing review…"
+            else -> "Importing files and committing locally…"
         }
         onRepo(progress) { repo, branch ->
-            val destinations = inputDestinations(files, fileNames, archive, dir, stripTop, filePath)
-            if (!replaceDuplicates) {
-                val duplicates = duplicateDestinations(repo.work, destinations)
-                if (duplicates.isNotEmpty()) {
-                    postResult { showDuplicateInputs(duplicates, preview, push) }
-                    return@onRepo "Review duplicate destination paths before continuing."
+            // Everything that reads files runs here, off the main thread
+            val staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "ezypush-import-").toFile()
+            staged = staging
+            var keep = false
+            try {
+                try {
+                    archive?.let { unzip(it, staging, dir, stripTop) }
+                    for (uri in files) {
+                        val name = listOf(dir, fileNames[uri] ?: nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/")
+                        target(staging, name).outputStream().use { out ->
+                            contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
+                        }
+                    }
+                    if (filePath.isNotEmpty()) target(staging, filePath).writeText(body)
+                } catch (error: Throwable) {
+                    throw IllegalStateException("Import failed because a selected file could not be read. " +
+                        "Choose the file again and retry. ${error.message}", error)
                 }
-            }
-            if (preview) {
-                val result = repo.preview(branch, destinations, ::applyChanges)
-                postResult {
-                    showPreview(result) { if (hasMessage()) submit(push = true, replaceDuplicates = true, reviewed = true) }
-                    staging.deleteRecursively()
-                }
-                "Preview ready. Nothing was pushed."
-            } else if (push && !reviewed) {
-                val result = repo.preview(branch, destinations, ::applyChanges)
-                postResult {
-                    showPreview(result) {
-                        if (hasMessage()) submit(push = true, replaceDuplicates = true, reviewed = true)
+                val stagedDestinations = staging.walkTopDown().filter { it.isFile }
+                    .map { it.canonicalFile.path.removePrefix(staging.canonicalPath + File.separator).replace('\\', '/') }
+                    .toList()
+                val apply: (File) -> Unit = { root ->
+                    for (relative in stagedDestinations) {
+                        val source = File(staging, relative)
+                        target(root, relative).outputStream().use { out -> source.inputStream().use { it.copyTo(out) } }
                     }
                 }
-                "Outgoing changes ready for review."
-            } else {
-                val result = repo.commitAndPush(msg, who, mail, branch, push, stagedDestinations, ::applyChanges)
-                if (result.startsWith("Committed ") || result.startsWith("Pushed to "))
-                    postResult { clearCommittedInputs() }
-                postResult { staging.deleteRecursively() }
-                result
+                val duplicates = if (replaceDuplicates) emptyList() else duplicateDestinations(
+                    repo.work, inputDestinations(files, fileNames, archive, dir, stripTop, filePath))
+                if (duplicates.isNotEmpty()) {
+                    postResult { showDuplicateInputs(duplicates, preview, push) }
+                    "Review duplicate destination paths before continuing."
+                } else if (preview || push) {
+                    val result = repo.preview(branch, stagedDestinations, apply)
+                    val state = repo.reviewedState
+                    keep = true
+                    postResult {
+                        // Commit publishes this staged copy, never a fresh read of the originals
+                        showPreview(result, { dropStaging() }) {
+                            if (selected != repoName || currentDraft() != inputs) {
+                                dropStaging()
+                                notifyUser("Your inputs changed. Review again.", true)
+                            } else if (!hasMessage()) {
+                                dropStaging()
+                            } else onRepo("Committing and pushing…") { pushRepo, pushBranch ->
+                                pushRepo.expectedState = state
+                                try {
+                                    val done = pushRepo.commitAndPush(msg, who, mail, pushBranch, true, stagedDestinations, apply)
+                                    if (done.startsWith("Committed ") || done.startsWith("Pushed to "))
+                                        postResult { clearCommittedInputs() }
+                                    done
+                                } finally {
+                                    staging.deleteRecursively()
+                                }
+                            }
+                        }
+                    }
+                    "Preview ready. Nothing was pushed."
+                } else {
+                    val result = repo.commitAndPush(msg, who, mail, branch, false, stagedDestinations, apply)
+                    if (result.startsWith("Committed ")) postResult { clearCommittedInputs() }
+                    result
+                }
+            } finally {
+                if (!keep) staging.deleteRecursively()
             }
         }
     }
@@ -1387,9 +1410,11 @@ class MainActivity : Activity() {
             onRepo("Committing…") { repo, branch ->
                 if (push) {
                     val preview = repo.preview(branch, destinations, apply)
+                    val state = repo.reviewedState
                     postResult {
                         showPreview(preview) {
                             onRepo("Committing and pushing…") { pushRepo, pushBranch ->
+                                pushRepo.expectedState = state
                                 pushRepo.commitAndPush(msg, who, mail, pushBranch, true, destinations, apply)
                             }
                         }
@@ -1818,8 +1843,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showPreview(result: String, onCommit: (() -> Unit)? = null) {
-        PreviewScreen(this, ui, selected, result, onCommit).show()
+    private fun showPreview(result: String, onCancel: () -> Unit = {}, onCommit: (() -> Unit)? = null) {
+        PreviewScreen(this, ui, selected, result, onCommit, onCancel).show()
     }
 
     private fun showText(title: String, value: String, diff: Boolean) = with(ui) {
