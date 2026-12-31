@@ -31,7 +31,7 @@ jobs:
           test -n "$SIGNING_KEY" || { echo "Add the SIGNING_KEY secret"; exit 1; }
           echo "$SIGNING_KEY" | base64 -d > "$RUNNER_TEMP/key.p12"
           echo "KEYSTORE=$RUNNER_TEMP/key.p12" >> "$GITHUB_ENV"
-      - run: gradle assembleDebug
+      - run: gradle testDebugUnitTest assembleDebug
       - uses: actions/upload-artifact@v7
         with: { name: EZyPush-apk, path: app/build/outputs/apk/debug/*.apk }
       - name: Create release
@@ -40,5 +40,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release || github.ref_name }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk "EZyPush-$TAG.apk"
+          gradle assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "EZyPush-$TAG.apk"
           gh release create "$TAG" "EZyPush-$TAG.apk" --target "$GITHUB_SHA" --title "EZyPush ${TAG#v}" --generate-notes

@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.14
+
+- A repository with no release now shows an error instead of "No update available".
+- A typed update source is saved only after its release check succeeds.
+- Tagged releases use a signed, non-debuggable release build.
+
 ## 3.13
 
 - A rejected push keeps the commit, working files and a clean tree.

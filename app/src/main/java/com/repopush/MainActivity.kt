@@ -2077,8 +2077,7 @@ class MainActivity : Activity() {
                 source.error = "Enter the app’s repo as owner/name"
                 source.requestFocus()
             } else {
-                prefs.edit().putString("update", name).apply()
-                update(name)
+                update(name, remember = true)
             }
         }, gap(20))
         page.addView(form, gap(16))
@@ -2086,10 +2085,12 @@ class MainActivity : Activity() {
 
     private val installedVersion get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
-    private fun update(name: String) {
+    private fun update(name: String, remember: Boolean = false) {
         perform("Checking for updates…") {
             val source = Update(name, github)
-            val release = source.newer(installedVersion)
+            val release = saveAfterCheck({ source.newer(installedVersion) }) {
+                if (remember) prefs.edit().putString("update", name).apply()
+            }
             if (release == null) "No update available." else {
                 install(source.download(release, File(cacheDir, "update.apk")))
                 "Confirm the update when asked."
