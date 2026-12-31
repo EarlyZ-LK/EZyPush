@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.16
+
+- Run a workflow from the Actions screen, with a branch and optional inputs.
+
 ## 3.15
 
 - Branch compare opens its own screen with ahead/behind, commits, colour-marked files and line changes.

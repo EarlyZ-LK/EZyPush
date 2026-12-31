@@ -51,6 +51,8 @@ internal class ActionsScreen(
             load()
         }
         page.addView(scope, gap())
+        page.addView(action("Run workflow", Icon.SYNC, primary = true) { chooseWorkflow() },
+            gap(8).apply { marginStart = dp(16); marginEnd = dp(16) })
         updated = label("", 12, muted).apply { setPadding(dp(16), 0, dp(16), 0) }
         page.addView(updated, gap())
         rows.setPadding(dp(16), 0, dp(16), dp(24))
@@ -120,6 +122,83 @@ internal class ActionsScreen(
         } finally {
             c.disconnect()
         }
+    }
+
+    /** Calls this repository's GitHub API with the signed-in token. Call off the main thread. */
+    private fun api(path: String, body: JSONObject? = null): String {
+        val c = URL("https://api.github.com/repos/$selected$path").openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15_000
+            c.readTimeout = 20_000
+            c.setRequestProperty("Accept", "application/vnd.github+json")
+            c.setRequestProperty("User-Agent", "EZyPush")
+            c.setRequestProperty("Authorization", "Bearer ${github.token()}")
+            if (body != null) {
+                c.requestMethod = "POST"
+                c.doOutput = true
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+            }
+            val code = c.responseCode
+            val text = (if (code < 400) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+            check(code < 400) {
+                if (code == 403 || code == 404) "Refused. Give your GitHub App Actions: Read and write, approve it, and allow this repository."
+                else runCatching { JSONObject(text).getString("message") }.getOrDefault("GitHub error $code")
+            }
+            return text
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    private fun toast(message: String) = Toast.makeText(activity, message, Toast.LENGTH_LONG).show()
+
+    private fun background(job: () -> Unit) {
+        thread {
+            runCatching(job).onFailure { e -> handler.post { toast(e.message ?: e.javaClass.simpleName) } }
+        }
+    }
+
+    private fun chooseWorkflow() {
+        if (!github.signedIn) return toast("Sign in with GitHub to run a workflow.")
+        toast("Loading workflows…")
+        background {
+            val branch = JSONObject(api("")).getString("default_branch")
+            val list = JSONObject(api("/actions/workflows?per_page=100")).getJSONArray("workflows")
+            val flows = (0 until list.length()).map { list.getJSONObject(it) }.filter { it.optString("state") == "active" }
+            handler.post {
+                if (!screen.isShowing) return@post
+                if (flows.isEmpty()) toast("This repository has no active workflows.")
+                else with(ui) {
+                    dialog("Run which workflow?")
+                        .setItems(flows.map { it.getString("name") }.toTypedArray()) { _, i ->
+                            askInputs(flows[i].getLong("id"), flows[i].getString("name"), branch)
+                        }.setNegativeButton("Cancel", null).present()
+                }
+            }
+        }
+    }
+
+    private fun askInputs(id: Long, name: String, defaultBranch: String) = with(ui) {
+        val form = column()
+        val branch = input("branch or tag", code = true).apply { setText(defaultBranch) }
+        val inputs = input("release=v3.16", lines = 3, code = true)
+        formField(form, "Branch", branch, 0)
+        formField(form, "Inputs, one name=value per line (optional)", inputs)
+        dialog(name).setView(scrolling(form)).setPositiveButton("Run") { _, _ ->
+            val values = JSONObject()
+            inputs.text.toString().lines().filter { '=' in it }.forEach {
+                val value = it.substringAfter('=').trim()
+                if (value.isNotEmpty()) values.put(it.substringBefore('=').trim(), value)
+            }
+            val body = JSONObject().put("ref", branch.text.toString().trim()).put("inputs", values)
+            background {
+                api("/actions/workflows/$id/dispatches", body)
+                handler.post {
+                    toast("Workflow started. It can take a few seconds to appear.")
+                    handler.postDelayed(tick, 4_000)
+                }
+            }
+        }.setNegativeButton("Cancel", null).present()
     }
 
     private fun age(time: String): String = runCatching {
