@@ -169,9 +169,17 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         }
     }
 
+    /** Set by preview(); set expectedState to refuse a commit if the branch moved since that review. */
+    var reviewedState: String? = null
+    var expectedState: String? = null
+
+    private fun state(git: Git) = "${git.repository.branch}|${git.repository.resolve("HEAD")?.name}|" +
+        git.repository.resolve("refs/remotes/origin/${git.repository.branch}")?.name
+
     /** Applies the changes to the local copy, lists them, then undoes them. */
     fun preview(wanted: String?, paths: List<String>, apply: (File) -> Unit): String {
         sync(wanted).use { git ->
+            reviewedState = state(git)
             val branch = git.repository.branch
             val backupRoot = java.nio.file.Files.createTempDirectory(
                 work.parentFile.toPath(), ".preview-"
@@ -191,7 +199,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                         val backup = if (file.exists()) {
                             check(file.isFile) { "$path is not a file." }
                             File(backupRoot, index.toString()).also {
-                                check(file.renameTo(it)) { "Could not safely preview $path." }
+                                file.copyTo(it)
                             }
                         } else null
                         snapshots[file.path] = file to backup
@@ -208,13 +216,26 @@ class Repo(base: File, val name: String, private val github: GitHub) {
                 val count = reviewedCommitCount(outgoing.size, additionalCommit > 0)
                 val files = changes(git, remote, DirCacheIterator(repo.readDirCache()))
                 val incoming = branchCommits(git, head, remote).incoming
+                val pushLine = if (count > 0) "${pushActionLabel(count, branch)}\n" else ""
+                val commitSummary = when {
+                    outgoing.isEmpty() && additionalCommit == 0 ->
+                        "No changes to commit or push."
+                    outgoing.isEmpty() && additionalCommit > 0 ->
+                        "New changes will create one commit."
+                    outgoing.isNotEmpty() && additionalCommit == 0 ->
+                        "Existing local commits:\n${lines(outgoing)}\nNo additional file changes detected."
+                    else ->
+                        "Existing local commits:\n${lines(outgoing)}\n+ 1 proposed new commit."
+                }
+                val fileHint = if (files.isEmpty()) "No file differences." else
+                    "Affected files:\n${files}"
+                val tapHint = if (files.isEmpty()) "" else "\n\nTap a file to see its changes."
                 return "Destination: $branch\n" +
-                    "${pushActionLabel(count, branch)}\n" +
+                    pushLine +
                     "Outgoing commits: $count\n" +
                     "Incoming commits: ${incoming.size}\n\n" +
-                    "Commits to publish:\n${lines(outgoing).ifEmpty { "New changes will create one commit." }}\n\n" +
-                    "Affected files:\n${files.ifEmpty { "No file differences." }}\n\n" +
-                    "Tap a file to see its changes."
+                    "Commits to publish:\n$commitSummary\n\n" +
+                    "$fileHint$tapHint"
             } catch (error: Throwable) {
                 failure = error
                 throw error
@@ -298,6 +319,12 @@ class Repo(base: File, val name: String, private val github: GitHub) {
 
     fun fetch(wanted: String?): String = sync(wanted).use { "Fetched. " + summary(it) }
 
+    fun ignoredDestinations(
+        wanted: String?, paths: List<String>, refreshRemote: Boolean = false
+    ): List<String> = sync(wanted, fetch = refreshRemote).use { git ->
+        ignoredRequestedPaths(git, paths)
+    }
+
     /** Local commits and changed files compared with GitHub. */
     fun pending(wanted: String?): String = sync(wanted).use { git ->
         val repo = git.repository
@@ -307,6 +334,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         val files = repo.newObjectReader().use { reader ->
             changes(git, remote, CanonicalTreeParser(null, reader, repo.resolve(head.name + "^{tree}")))
         }
+
         val merge = comparison.incoming.isNotEmpty() && comparison.outgoing.isNotEmpty()
         "Destination: ${repo.branch}\n" +
             "Outgoing commits: ${comparison.outgoing.size}\n" +
@@ -376,6 +404,14 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     fun editBranch(wanted: String?, from: String, to: String?, delete: Boolean): String {
         sync(wanted).use { git ->
             val repo = git.repository
+            val wasCheckedOut = repo.branch == from
+            val fallback = if (delete && wasCheckedOut) {
+                val names = repo.refDatabase.getRefsByPrefix("refs/remotes/origin/")
+                    .map { it.name.removePrefix("refs/remotes/origin/") }
+                    .filter { it.isNotBlank() && it != "HEAD" && it != from }
+                check(names.isNotEmpty()) { "Create another remote branch before deleting the checked-out branch." }
+                wanted?.takeIf { it in names } ?: names.firstOrNull { it == "main" } ?: names.first()
+            } else null
             if (delete) {
                 // The local copy is rebuilt afterwards, so refuse if that would lose commits
                 val remotes = repo.refDatabase.getRefsByPrefix("refs/remotes/origin/").mapNotNull { it.objectId }
@@ -389,9 +425,7 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             }
             val specs = mutableListOf<RefSpec>()
             if (to != null) {
-                check(org.eclipse.jgit.lib.Repository.isValidRefName("refs/heads/$to")) { "That branch name is not allowed." }
-                check(repo.resolve("refs/remotes/origin/$to") == null) { "Branch $to already exists." }
-                check(repo.resolve("refs/remotes/origin/$from") != null) { "Branch $from is not on GitHub." }
+                requireAvailableBranchRename(git, from, to)
                 specs.add(RefSpec("refs/remotes/origin/$from:refs/heads/$to"))
             }
             if (delete) specs.add(RefSpec(":refs/heads/$from"))
@@ -399,8 +433,8 @@ class Repo(base: File, val name: String, private val github: GitHub) {
             val push = git.push().setTransportConfigCallback(auth).setRefSpecs(specs).setAtomic(specs.size > 1)
             for (result in push.call()) for (u in result.remoteUpdates)
                 check(u.status == RemoteRefUpdate.Status.OK) { "GitHub refused: ${u.status} ${u.message ?: ""}" }
+            updateLocalBranchAfterRemoteChange(git, from, to, delete, fallback)
         }
-        if (delete) work.deleteRecursively()
         return if (!delete) "Created $to." else if (to != null) "Renamed $from to $to." else "Deleted $from."
     }
 
@@ -545,21 +579,77 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     }
 
     fun commitAndPush(message: String, author: String, email: String, wanted: String?, push: Boolean,
-                      apply: (File) -> Unit): String {
+                      destinations: List<String>, apply: (File) -> Unit): String {
         sync(wanted, fetch = push).use { git ->
-            apply(work)
-            git.add().addFilepattern(".").call()
-            git.add().setUpdate(true).addFilepattern(".").call() // stages deletions
-            val changed = !git.status().call().isClean
-            val existing = unpushed(git)
-            when (commitAction(changed, push, existing.size)) {
-                CommitAction.NO_CHANGES -> return "Nothing changed, so nothing to commit."
-                CommitAction.PUSH_EXISTING -> return sendAfterCommit(git)
-                CommitAction.CREATE_COMMIT -> Unit
+            check(expectedState == null || expectedState == state(git)) {
+                "The branch changed since your review. Review again."
             }
-            val commit = git.commit().setMessage(message).setAuthor(author, email)
-                .setCommitter(author, email).call()
-            if (!push) return "Committed ${commit.name.take(7)} locally. " + summary(git)
+            val backupRoot = java.nio.file.Files.createTempDirectory(work.parentFile.toPath(), ".ezypush-import-").toFile()
+            val snapshots = linkedMapOf<String, File?>()
+            val base = work.canonicalPath + java.io.File.separator
+            // Only staging and committing roll back. A rejected push keeps the commit and its files.
+            val commit: RevCommit? = try {
+                destinations.distinct().forEachIndexed { index, relative ->
+                    val file = java.io.File(work, relative).canonicalFile
+                    require(file.path.startsWith(base) &&
+                        file.path.removePrefix(base).split(java.io.File.separatorChar)
+                            .none { it.equals(".git", true) }) { "Bad import path: $relative" }
+                    snapshots[file.path] = if (file.exists()) {
+                        check(file.isFile) { "Could not replace $relative because it is a directory." }
+                        java.io.File(backupRoot, index.toString()).also {
+                            file.copyTo(it, overwrite = true)
+                        }
+                    } else null
+                }
+                apply(work)
+                git.add().addFilepattern(".").call()
+                git.add().setUpdate(true).addFilepattern(".").call()
+                val ignored = ignoredRequestedPaths(
+                    destinations,
+                    git.status().call().ignoredNotInIndex
+                )
+                check(ignored.isEmpty()) {
+                    "Git ignored these requested files: ${ignored.joinToString(", ")}. Nothing was committed."
+                }
+                val changed = !git.status().call().isClean
+                val existing = unpushed(git)
+                val action = commitAction(changed, push, existing.size)
+                if (action == CommitAction.NO_CHANGES)
+                    throw IllegalStateException("Nothing changed, so nothing to commit.")
+                val made = if (action == CommitAction.PUSH_EXISTING) null
+                    else git.commit().setMessage(message).setAuthor(author, email)
+                        .setCommitter(author, email).call()
+                backupRoot.deleteRecursively()
+                made
+            } catch (error: Throwable) {
+                var restoreError: Throwable? = null
+                fun remember(value: Throwable) {
+                    if (restoreError == null) restoreError = value else restoreError!!.addSuppressed(value)
+                }
+                try {
+                    git.reset().setMode(ResetCommand.ResetType.MIXED).setRef("HEAD").call()
+                } catch (value: Throwable) { remember(value) }
+                snapshots.forEach { (path, backup) ->
+                    try {
+                        val file = java.io.File(path)
+                        if (file.exists()) check(file.delete()) { "Could not remove failed import $path." }
+                        if (backup != null) check(backup.copyTo(file, overwrite = true).exists()) {
+                            "Could not restore $path after failed import."
+                        }
+                    } catch (value: Throwable) { remember(value) }
+                }
+                backupRoot.deleteRecursively()
+                if (restoreError != null) {
+                    error.addSuppressed(IllegalStateException(
+                        "Automatic restoration was incomplete. Review the repository before retrying.",
+                        restoreError
+                    ))
+                }
+                if (error is IllegalStateException &&
+                    error.message.orEmpty().startsWith("Nothing changed")) return error.message.orEmpty()
+                throw error
+            }
+            if (!push) return "Committed ${commit?.name?.take(7)} locally. " + summary(git)
             return sendAfterCommit(git, commit)
         }
     }

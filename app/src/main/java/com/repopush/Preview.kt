@@ -9,8 +9,10 @@ import android.widget.*
 /** Full screen change review: summary, then a card with a coloured diff for each file. */
 internal class PreviewScreen(
     private val activity: Activity, private val ui: Ui, private val repo: String,
-    result: String, private val onCommit: (() -> Unit)?
+    result: String, private val onCommit: (() -> Unit)?,
+    private val onCancel: () -> Unit = {}
 ) {
+    private var confirmed = false
     private val diffs = HashMap(patches) // a later operation must not change what is on screen
     private val files = result.lines().filter { it.contains('\t') }
         .map { it.substringBefore('\t') to it.substringAfter('\t') }
@@ -43,6 +45,7 @@ internal class PreviewScreen(
         top.addView(label("−${files.sumOf { count(it.second, '-') }}", 14, danger, mono), gap(width = -2).apply { marginStart = dp(10) })
         summary.addView(top, gap())
         if (onCommit != null && pushCount > 0) summary.addView(button(pushLabel ?: "Commit & push", green) {
+            confirmed = true
             screen.dismiss()
             onCommit.invoke()
         }, gap(10))
@@ -52,6 +55,7 @@ internal class PreviewScreen(
 
         page.addView(ScrollView(activity).apply { addView(body) }, LinearLayout.LayoutParams(-1, 0, 1f))
         screen.setContentView(page)
+        screen.setOnDismissListener { if (!confirmed) onCancel() }
         screen.show()
     }
 

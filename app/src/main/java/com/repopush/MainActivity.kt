@@ -31,7 +31,6 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import java.io.File
 import java.util.zip.ZipEntry
-import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlin.concurrent.thread
 
@@ -45,7 +44,22 @@ class MainActivity : Activity() {
         val content: String = "",
         val message: String = "",
         val writing: Boolean = false,
-        val stripTop: Boolean = true
+        val stripTop: Boolean = true,
+        val writtenFileExcluded: Boolean = false
+    )
+
+    private data class PreparedInputs(
+        val directory: File,
+        val files: List<StagedFile>,
+        val destinations: List<String>,
+        val repository: String,
+        val branch: String?,
+        val draft: CommitDraft,
+        val message: String,
+        val author: String,
+        val email: String,
+        val push: Boolean,
+        val preview: Boolean
     )
 
     private enum class Page(val title: String, val icon: Icon) {
@@ -91,6 +105,8 @@ class MainActivity : Activity() {
     private var picked = listOf<Uri>()
     private var renamedFiles = emptyMap<Uri, String>()
     private var zip: Uri? = null
+    private var writtenFileExcluded = false
+    private var staged: File? = null
 
     @Suppress("DEPRECATION")
     override fun onCreate(state: Bundle?) {
@@ -99,6 +115,9 @@ class MainActivity : Activity() {
             else android.R.style.Theme_Material_Light_NoActionBar)
         super.onCreate(state)
         System.setProperty("user.home", filesDir.path)
+        // Remove import copies left behind if the app was closed during a review
+        if (state == null) cacheDir.listFiles()?.filter { it.name.startsWith("ezypush-import-") }
+            ?.forEach { it.deleteRecursively() }
         ui = Ui(this, dark)
         window.statusBarColor = ui.canvas
         window.navigationBarColor = ui.surface
@@ -112,9 +131,16 @@ class MainActivity : Activity() {
         pages = Page.entries.associateWith { ui.column() }
         makeShell()
         buildCommit(state?.getBoolean("writing") == true)
-        loadDraft(selected, branch)?.let {
-            restoreDraft(it)
-            showChosen()
+        if (selected.isEmpty()) {
+            loadDraft(UNASSIGNED_DRAFT_KEY, null)?.let {
+                restoreDraft(it)
+                showChosen()
+            }
+        } else {
+            loadDraft(selected, branch)?.let {
+                restoreDraft(it)
+                showChosen()
+            }
         }
         buildSync()
         buildRepos()
@@ -302,6 +328,12 @@ class MainActivity : Activity() {
         }
     }
 
+    override fun onDestroy() {
+        if (::folder.isInitialized && ::message.isInitialized) saveDraft()
+        dropStaging()
+        super.onDestroy()
+    }
+
     private fun notifyUser(value: String, error: Boolean = false) = with(ui) {
         failed = error
         notice.background = shape(raised, radius = 0)
@@ -387,19 +419,70 @@ class MainActivity : Activity() {
             .filter { it.isNotEmpty() }.toSet()
 
     private fun select(name: String) {
-        if (selected != name) saveDraft()
-        prefs.edit().putString("repo", name).apply()
-        if (selected != name) {
-            selected = name
-            checkedOutRepository = ""
-            checkedOutBranch = null
-            restoreDraft(drafts.load(selected, branch))
-            showChosen()
-            output.text = ""
+        val unassigned = if (selected.isEmpty()) {
+            currentDraft().also { draft ->
+                drafts.save(UNASSIGNED_DRAFT_KEY, null, draft)
+                val saved = prefs.edit()
+                    .putString(draftPreferenceKey(UNASSIGNED_DRAFT_KEY, null), draft.toJson())
+                    .commit()
+                if (!saved) {
+                    notifyUser("Could not save your current draft. It has not been moved.", true)
+                    return
+                }
+            }
+        } else null
+        fun applySelection(useUnassigned: Boolean, snapshot: CommitDraft?) {
+            if (selected.isNotEmpty() && selected != name) saveDraft()
+            val targetBranch = prefs.getString("branch:$name", null)
+            if (useUnassigned && snapshot != null) {
+                val transfer = draftTransfer(name, targetBranch, snapshot.toJson())
+                val saved = prefs.edit()
+                    .putString("repo", name)
+                    .putString(transfer.targetKey, transfer.serializedDraft)
+                    .remove(transfer.sourceKey)
+                    .commit()
+                if (!saved) {
+                    notifyUser("Could not save your draft to $name. The original draft is still available.", true)
+                    return
+                }
+            } else {
+                prefs.edit().putString("repo", name).apply()
+            }
+            if (selected != name) {
+                selected = name
+                checkedOutRepository = ""
+                checkedOutBranch = null
+                val draft = if (useUnassigned) {
+                    snapshot?.also {
+                        drafts.save(selected, branch, it)
+                        drafts.removeRepository(UNASSIGNED_DRAFT_KEY)
+                    } ?: loadDraft(selected, branch)
+                } else loadDraft(selected, branch)
+                restoreDraft(draft)
+                showChosen()
+                output.text = ""
+            }
+            refreshTargets()
+            refreshRepos()
         }
-        refreshTargets()
-        refreshRepos()
+        if (unassigned?.let(::draftHasMeaningfulContent) == true) {
+            with(ui) {
+                dialog("Keep your current draft?")
+                    .setMessage("You prepared changes before selecting a repository. Use them in $name?")
+                    .setPositiveButton("Use current draft") { _, _ -> applySelection(true, unassigned) }
+                    .setNeutralButton("Start empty") { _, _ -> applySelection(false, unassigned) }
+                    .setNegativeButton("Cancel", null)
+                    .present()
+            }
+        } else {
+            applySelection(false, unassigned)
+        }
     }
+
+    private fun draftHasMeaningfulContent(draft: CommitDraft): Boolean =
+        hasDraftContent(
+            draft.files.size, draft.zip != null, draft.folder, draft.path, draft.content, draft.message
+        )
 
     private fun refreshTargets() {
         refreshRepositoryPanels()
@@ -423,15 +506,21 @@ class MainActivity : Activity() {
         content = content.text.toString(),
         message = message.text.toString(),
         writing = editor.visibility == View.VISIBLE,
-        stripTop = strip.isChecked
+        stripTop = strip.isChecked,
+        writtenFileExcluded = writtenFileExcluded
     )
 
     private fun saveDraft() {
-        if (selected.isNotEmpty() && ::folder.isInitialized && ::message.isInitialized) {
+        if (::folder.isInitialized && ::message.isInitialized) {
             val value = currentDraft()
-            val target = branch
-            drafts.save(selected, target, value)
-            prefs.edit().putString(draftPreferenceKey(selected, target), value.toJson()).apply()
+            if (selected.isEmpty()) {
+                drafts.save(UNASSIGNED_DRAFT_KEY, null, value)
+                prefs.edit().putString(draftPreferenceKey(UNASSIGNED_DRAFT_KEY, null), value.toJson()).apply()
+            } else {
+                val target = branch
+                drafts.save(selected, target, value)
+                prefs.edit().putString(draftPreferenceKey(selected, target), value.toJson()).apply()
+            }
         }
     }
 
@@ -445,7 +534,9 @@ class MainActivity : Activity() {
         content.setText(value.content)
         message.setText(value.message)
         strip.isChecked = value.stripTop
+        writtenFileExcluded = value.writtenFileExcluded
         showEditor(value.writing)
+        showChosen()
     }
 
     private fun draftPreferenceKey(repository: String, target: String?) =
@@ -484,7 +575,8 @@ class MainActivity : Activity() {
             content = json.optString("content"),
             message = json.optString("message"),
             writing = json.optBoolean("writing"),
-            stripTop = json.optBoolean("stripTop", true)
+            stripTop = json.optBoolean("stripTop", true),
+            writtenFileExcluded = json.optBoolean("writtenFileExcluded", false)
         ).also { drafts.save(repository, target, it) }
     }
 
@@ -500,14 +592,19 @@ class MainActivity : Activity() {
         put("message", message)
         put("writing", writing)
         put("stripTop", stripTop)
+        put("writtenFileExcluded", writtenFileExcluded)
     }.toString()
 
     private fun clearCommittedInputs() {
         picked = emptyList()
         renamedFiles = emptyMap()
         zip = null
-        path.text.clear()
-        content.text.clear()
+        if (!writtenFileExcluded) {
+            path.text.clear()
+            content.text.clear()
+        } else {
+            path.text.clear()
+        }
         showChosen()
         saveDraft()
     }
@@ -608,16 +705,30 @@ class MainActivity : Activity() {
             check(names.isNotEmpty()) { "No branches yet. Make the first commit." }
             postResult {
                 if (anchor.isShown) dropdown(anchor, names, current) { index ->
-                    saveDraft()
-                    prefs.edit().putString("branch:" + repo.name, names[index]).apply()
-                    restoreDraft(drafts.load(repo.name, names[index]))
-                    refreshTargets()
-                    output.text = ""
-                    notifyUser("Target branch set to ${names[index]}. Local checkout switches when next synced.")
+                    switchTargetBranch(repo.name, names[index])
                 }
             }
             "Found " + names.size + " branch(es)."
         }
+    }
+
+    private fun switchTargetBranch(repository: String, newBranch: String?, discardDraft: Boolean = false) {
+        if (discardDraft) {
+            prefs.edit().remove(draftPreferenceKey(repository, newBranch ?: branch)).apply()
+            drafts.removeBranch(repository, newBranch ?: branch.orEmpty())
+        } else {
+            saveDraft()
+        }
+        prefs.edit().apply {
+            val key = "branch:$repository"
+            if (newBranch == null) remove(key) else putString(key, newBranch)
+        }.apply()
+        restoreDraft(loadDraft(repository, newBranch))
+        showChosen()
+        refreshTargets()
+        output.text = ""
+        if (newBranch != null)
+            notifyUser("Target branch set to $newBranch. Local checkout switches when next synced.")
     }
 
     private fun buildCommit(writing: Boolean) = with(ui) {
@@ -734,10 +845,33 @@ class MainActivity : Activity() {
     private fun branchActions(repo: Repo, target: String?, name: String): Unit = with(ui) {
         dialog(name).setItems(arrayOf("New branch from this", "Rename", "Delete")) { _, i ->
             if (i == 2) {
-                dialog("Delete $name?")
-                    .setMessage("Deletes the branch on GitHub. Commits that are only on this branch may be lost.")
-                    .setPositiveButton("Delete") { _, _ -> changeBranch(repo, target, name, null, true) }
-                    .setNegativeButton("Cancel", null).present(destructive = true)
+                val active = repo.name == selected && branch == name
+                val draft = activeOrSavedDraft(active, currentDraft(), loadDraft(selected, name))
+                val unsaved = draft?.let(::draftHasMeaningfulContent) == true
+                val textDetail = draft?.content?.length?.takeIf { it > 0 }
+                    ?.let { " It also contains $it characters of typed text." }.orEmpty()
+                val warning = if (unsaved) {
+                    "This branch has a draft with ${draft!!.files.size} file attachment(s)." +
+                        (if (draft.zip != null) " It includes a ZIP attachment." else "") +
+                        textDetail +
+                        " Choose whether to keep that draft. Commits only on this branch may also be lost."
+                } else {
+                    "Deletes the branch on GitHub. Commits that are only on this branch may be lost."
+                }
+                val prompt = dialog("Delete $name?").setMessage(warning)
+                if (unsaved) {
+                    prompt.setPositiveButton("Delete, keep draft") { _, _ ->
+                        changeBranch(repo, target, name, null, true, keepDraft = true)
+                    }
+                    prompt.setNeutralButton("Delete & discard draft") { _, _ ->
+                        changeBranch(repo, target, name, null, true, keepDraft = false)
+                    }
+                } else {
+                    prompt.setPositiveButton("Delete") { _, _ ->
+                        changeBranch(repo, target, name, null, true, keepDraft = false)
+                    }
+                }
+                prompt.setNegativeButton("Cancel", null).present(destructive = true)
             } else {
                 val field = input("branch-name", code = true)
                 val form = column()
@@ -753,16 +887,83 @@ class MainActivity : Activity() {
         }.present()
     }
 
-    private fun changeBranch(repo: Repo, target: String?, from: String, to: String?, delete: Boolean) {
+    private fun changeBranch(
+        repo: Repo, target: String?, from: String, to: String?, delete: Boolean, keepDraft: Boolean = false
+    ) {
         val name = selected
+        val savedOrLiveDraft = if (repo.name == selected && branch == from) currentDraft()
+            else loadDraft(name, from)
+        if (to != null && delete && loadDraft(name, to)?.let { draft ->
+                draftHasMeaningfulContent(draft) || draft.content.isNotEmpty()
+            } == true) {
+            notifyUser("A saved draft already exists for $to. Resolve that draft before renaming this branch.", true)
+            return
+        }
+        if (repo.name == selected && branch == from) saveDraft()
         perform("Updating branches…") {
             val done = repo.editBranch(target, from, to, delete)
             postResult {
-                val key = "branch:$name"
-                // Switch to a new or renamed branch; forget a deleted one
-                if (to != null && (!delete || target == from)) prefs.edit().putString(key, to).apply()
-                else if (delete && target == from) prefs.edit().remove(key).apply()
-                refreshTargets()
+                val change = branchChange(to, delete)
+                val current = branch ?: target
+                if (change == BranchChange.CREATE) {
+                    // The source keeps its draft; the new branch starts with its own
+                    if (current == from) switchTargetBranch(name, to) else refreshTargets()
+                } else {
+                    saveDraft()
+                    if (change == BranchChange.RENAME) {
+                        val destination = requireNotNull(to)
+                        val draftToMove = savedOrLiveDraft ?: loadDraft(name, from)
+                        if (draftToMove != null) {
+                            if (!drafts.hasBranch(name, from)) drafts.save(name, from, draftToMove)
+                            // A visit can cache an empty form. The check above protects nonempty drafts.
+                            drafts.removeBranch(name, destination)
+                            drafts.renameBranch(name, from, destination)
+                            prefs.edit()
+                                .putString(draftPreferenceKey(name, destination), draftToMove.toJson())
+                                .remove(draftPreferenceKey(name, from))
+                                .apply()
+                        } else {
+                            prefs.edit().remove(draftPreferenceKey(name, from)).apply()
+                        }
+                    }
+                    if (current == from) {
+                        if (to == null) {
+                            val draftToKeep = if (keepDraft) savedOrLiveDraft else null
+                            val defaultDraft = loadDraft(name, null)
+                            val destination = when {
+                                draftToKeep == null -> null
+                                defaultDraft == null || defaultDraft == draftToKeep -> null
+                                else -> from
+                            }
+                            if (draftToKeep != null) {
+                                drafts.save(name, destination, draftToKeep)
+                                prefs.edit().putString(draftPreferenceKey(name, destination), draftToKeep.toJson()).apply()
+                            }
+                            val edits = prefs.edit().remove("branch:$name")
+                            if (destination != from) edits.remove(draftPreferenceKey(name, from))
+                            edits.apply()
+                            if (destination != from) drafts.removeBranch(name, from)
+                            restoreDraft(if (draftToKeep != null && destination == null) draftToKeep
+                                else loadDraft(name, null))
+                            if (destination == from)
+                                notifyUser("The draft was preserved under its deleted branch name. Re-create $from to restore it.")
+                        } else {
+                            prefs.edit().putString("branch:$name", to).apply()
+                            restoreDraft(loadDraft(name, to))
+                        }
+                        showChosen()
+                        output.text = ""
+                    } else if (to == null) {
+                        if (keepDraft && savedOrLiveDraft != null) {
+                            drafts.save(name, from, savedOrLiveDraft)
+                            prefs.edit().putString(draftPreferenceKey(name, from), savedOrLiveDraft.toJson()).apply()
+                        } else {
+                            prefs.edit().remove(draftPreferenceKey(name, from)).apply()
+                            drafts.removeBranch(name, from)
+                        }
+                    }
+                    refreshTargets()
+                }
             }
             done
         }
@@ -882,9 +1083,42 @@ class MainActivity : Activity() {
                 { picked = picked - uri; renamedFiles = renamedFiles - uri }
             )
         }
-        if (editor.visibility == View.GONE && path.text.isNotBlank()) {
-            entry(Icon.WRITE, path.text.toString(), gold) { path.text.clear() }
+        if (editor.visibility == View.GONE && (path.text.isNotBlank() || writtenFileExcluded)) {
+            entry(
+                Icon.WRITE,
+                if (writtenFileExcluded) "Written content saved separately" else path.text.toString(),
+                gold,
+                remove = { removeWrittenInput() }
+            )
         }
+    }
+
+    private fun removeWrittenInput() = with(ui) {
+        val hasText = content.text.isNotEmpty()
+        if (!hasText) {
+            path.text.clear()
+            writtenFileExcluded = false
+            saveDraft()
+            showChosen()
+            return@with
+        }
+        dialog("Remove written file?")
+            .setMessage("Keep the typed text as a separate draft, or discard it?")
+            .setPositiveButton("Keep text separately") { _, _ ->
+                path.text.clear()
+                writtenFileExcluded = true
+                saveDraft()
+                showChosen()
+            }
+            .setNeutralButton("Discard text") { _, _ ->
+                path.text.clear()
+                content.text.clear()
+                writtenFileExcluded = false
+                saveDraft()
+                showChosen()
+            }
+            .setNegativeButton("Cancel", null)
+            .present()
     }
 
     private fun renamePickedFile(uri: Uri) = with(ui) {
@@ -909,7 +1143,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun submit(preview: Boolean = false, push: Boolean = false, replaceDuplicates: Boolean = false) {
+    private fun submit(preview: Boolean = false, push: Boolean = false) {
+        if (busy) return
+        dropStaging()
         val files = picked
         val fileNames = renamedFiles
         val archive = zip
@@ -917,13 +1153,20 @@ class MainActivity : Activity() {
         val dir = folder.text.toString().trim().trim('/')
         val filePath = path.text.toString().trim()
         val body = content.text.toString()
-        if (missingWrittenFilePath(body, filePath)) {
+        if (filePath.isNotEmpty()) writtenFileExcluded = false
+        val includeWrittenFile = !writtenFileExcluded || filePath.isNotEmpty()
+        if (missingWrittenFilePath(body, filePath, includeWrittenFile)) {
+            showEditor(true)
+            showChosen()
             path.error = "Enter a file path for the written content"
-            path.requestFocus()
+            path.post {
+                path.requestFocus()
+                path.requestRectangleOnScreen(android.graphics.Rect(0, 0, path.width, path.height), true)
+            }
             notifyUser("Written content needs a file path. Your inputs are unchanged.", true)
             return
         }
-        if (files.isEmpty() && archive == null && filePath.isEmpty()) {
+        if (files.isEmpty() && archive == null && (filePath.isEmpty() || !includeWrittenFile)) {
             notifyUser("Choose files, a ZIP or a file path.", true)
             if (editor.visibility == View.VISIBLE) {
                 path.error = "Enter a file path"
@@ -934,80 +1177,247 @@ class MainActivity : Activity() {
         val msg = message.text.toString().ifBlank { "Update from phone" }
         val who = prefs.getString("author", "").orEmpty().ifBlank { "EZyPush" }
         val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
-        fun applyChanges(root: File) {
-            archive?.let { unzip(it, root, dir, stripTop) }
-            for (uri in files) {
-                val name = listOf(dir, fileNames[uri] ?: nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/")
-                target(root, name).outputStream().use { out ->
-                    contentResolver.openInputStream(uri)!!.use { it.copyTo(out) }
-                }
-            }
-            if (filePath.isNotEmpty()) target(root, filePath).writeText(body)
-        }
+        val inputs = currentDraft()
+        val repoName = selected
         val progress = when {
-            preview -> "Preparing preview…"
-            push -> "Committing and pushing…"
-            else -> "Committing locally…"
+            preview || push -> "Importing files and preparing review…"
+            else -> "Importing files and committing locally…"
         }
         onRepo(progress) { repo, branch ->
-            val destinations = inputDestinations(files, fileNames, archive, dir, stripTop, filePath)
-            if (!replaceDuplicates) {
-                val duplicates = duplicateDestinations(repo.work, destinations)
-                if (duplicates.isNotEmpty()) {
-                    postResult { showDuplicateInputs(duplicates, preview, push) }
-                    return@onRepo "Review duplicate destination paths before continuing."
+            val staging = java.nio.file.Files.createTempDirectory(cacheDir.toPath(), "ezypush-import-").toFile()
+            staged = staging
+            var keep = false
+            try {
+                val payload = File(staging, "payload").apply { mkdirs() }
+                val sources = File(staging, "sources").apply { mkdirs() }
+                val artifacts = mutableListOf<StagedFile>()
+                try {
+                    if (archive != null) {
+                        val zipSnapshot = File(sources, "selected.zip")
+                        captureInputSnapshot(zipSnapshot, { contentResolver.openInputStream(archive) },
+                            "The selected ZIP could not be opened.")
+                        artifacts += stageZipSnapshot(zipSnapshot, sources, dir, stripTop) { outputPath ->
+                            target(payload, outputPath)
+                        }
+                    }
+                    files.forEachIndexed { index, uri ->
+                        val destination = listOf(dir, fileNames[uri] ?: nameOf(uri))
+                            .filter { it.isNotEmpty() }.joinToString("/")
+                        target(payload, destination)
+                        val snapshot = File(sources, "file-$index")
+                        captureInputSnapshot(snapshot, { contentResolver.openInputStream(uri) },
+                            "The selected file ${nameOf(uri)} could not be opened.")
+                        artifacts += StagedFile(destination, snapshot)
+                    }
+                    if (filePath.isNotEmpty() && includeWrittenFile) {
+                        target(payload, filePath)
+                        val snapshot = File(sources, "written-content")
+                        snapshot.writeText(body)
+                        artifacts += StagedFile(filePath, snapshot)
+                    }
+                } catch (error: Throwable) {
+                    throw IllegalStateException(
+                        "Import failed because a selected file could not be read. Choose the file again and retry. ${error.message}",
+                        error
+                    )
                 }
-            }
-            if (preview) {
-                val result = repo.preview(branch, destinations, ::applyChanges)
-                postResult { showPreview(result) { if (hasMessage()) submit(push = true) } }
-                "Preview ready. Nothing was pushed."
-            } else {
-                val result = repo.commitAndPush(msg, who, mail, branch, push, ::applyChanges)
-                if (result.startsWith("Committed ") || result.startsWith("Pushed to "))
-                    postResult { clearCommittedInputs() }
-                result
+                val plannedDestinations = artifacts.map { it.path }
+                val prepared = PreparedInputs(
+                    staging, artifacts.toList(), plannedDestinations, repoName, branch,
+                    inputs, msg, who, mail, push, preview
+                )
+                val duplicates = duplicateDestinations(repo.work, plannedDestinations)
+                if (duplicates.isNotEmpty()) {
+                    keep = true
+                    postResult {
+                        showDuplicateInputs(
+                            duplicates,
+                            onReplace = { continuePrepared(prepared) },
+                            onCancel = { releaseStaging(staging) }
+                        )
+                    }
+                    "Review duplicate destination paths before continuing."
+                } else {
+                    keep = true
+                    postResult {
+                        window.decorView.post { continuePrepared(prepared) }
+                    }
+                    "Imported files and prepared the operation."
+                }
+            } finally {
+                if (!keep || isDestroyed) releaseStaging(staging)
             }
         }
     }
 
-    private fun inputDestinations(
-        files: List<Uri>, fileNames: Map<Uri, String>, archive: Uri?, dir: String, stripTop: Boolean, filePath: String
-    ): List<String> {
-        val paths = mutableListOf<String>()
-        files.forEach { uri ->
-            paths += listOf(dir, fileNames[uri] ?: nameOf(uri)).filter { it.isNotEmpty() }.joinToString("/")
+    private fun continuePrepared(
+        prepared: PreparedInputs,
+        destinations: List<String> = prepared.destinations
+    ) {
+        if (isDestroyed) {
+            releaseStaging(prepared.directory)
+            return
         }
-        archive?.let { uri ->
-            val names = mutableListOf<String>()
-            eachEntry(uri) { name, _ -> names += name }
-            val top = names.firstOrNull()?.substringBefore('/')?.plus("/") ?: ""
-            val prefix = if (stripTop && top.isNotEmpty() && !top.startsWith(".") &&
-                names.all { it.startsWith(top) }) top else ""
-            names.forEach { name ->
-                paths += listOf(dir, name.removePrefix(prefix)).filter { it.isNotEmpty() }.joinToString("/")
+        if (busy) {
+            window.decorView.postDelayed({ continuePrepared(prepared, destinations) }, 100)
+            return
+        }
+        if (selected != prepared.repository || branch != prepared.branch || currentDraft() != prepared.draft) {
+            releaseStaging(prepared.directory)
+            notifyUser("Your repository, branch or inputs changed. Review again.", true)
+            return
+        }
+        perform(if (prepared.push || prepared.preview) "Checking files and preparing review…" else "Checking files and committing…") {
+            val repo = Repo(filesDir, prepared.repository, github)
+            var keep = false
+            try {
+                val uniqueDestinations = destinations.distinct()
+                val ignored = repo.ignoredDestinations(
+                    prepared.branch, uniqueDestinations,
+                    refreshRemote = shouldRefreshRefsForCommit(prepared.push, prepared.preview)
+                )
+                if (ignored.isNotEmpty()) {
+                    if (uniqueDestinations.all { it in ignored }) {
+                        postResult { notifyUser("All selected files are ignored by .gitignore. Nothing was committed.", true) }
+                        return@perform "All selected files are ignored by Git. Nothing was committed."
+                    }
+                    keep = true
+                    postResult {
+                        showIgnoredInputs(
+                            ignored,
+                            onCommitSubset = { continuePrepared(prepared, uniqueDestinations - ignored.toSet()) },
+                            onCancel = { releaseStaging(prepared.directory) }
+                        )
+                    }
+                    return@perform "Some selected paths are ignored by Git. Choose whether to commit the other files."
+                }
+                val accepted = uniqueDestinations.toSet()
+                val apply: (File) -> Unit = { root ->
+                    prepared.files.filter { it.path in accepted }.forEach { artifact ->
+                        target(root, artifact.path).outputStream().use { output ->
+                            artifact.source.inputStream().use { it.copyTo(output) }
+                        }
+                    }
+                }
+                if (prepared.push || prepared.preview) {
+                    val result = repo.preview(prepared.branch, uniqueDestinations, apply)
+                    val state = repo.reviewedState
+                    keep = true
+                    postResult {
+                        if (isDestroyed) {
+                            releaseStaging(prepared.directory)
+                        } else {
+                            showPreview(result, { releaseStaging(prepared.directory) }) {
+                                if (selected != prepared.repository || branch != prepared.branch ||
+                                    currentDraft() != prepared.draft || !hasMessage()) {
+                                    releaseStaging(prepared.directory)
+                                    notifyUser("Your repository, branch or inputs changed. Review again.", true)
+                                } else {
+                                    perform("Committing and pushing…") {
+                                        val pushRepo = Repo(filesDir, prepared.repository, github)
+                                        pushRepo.expectedState = state
+                                        try {
+                                            val resultText = pushRepo.commitAndPush(
+                                                prepared.message, prepared.author, prepared.email,
+                                                prepared.branch, true, uniqueDestinations, apply
+                                            )
+                                            if (resultText.startsWith("Committed ") || resultText.startsWith("Pushed to ")) {
+                                                postResult {
+                                                    if (uniqueDestinations.toSet() == prepared.destinations.toSet())
+                                                        clearCommittedInputs()
+                                                    else notifyUser("The non-ignored files were committed. Inputs remain selected so you can remove the ignored files.")
+                                                }
+                                            }
+                                            resultText
+                                        } finally {
+                                            releaseStaging(prepared.directory)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "Preview ready. Nothing was pushed."
+                } else {
+                    val resultText = repo.commitAndPush(
+                        prepared.message, prepared.author, prepared.email,
+                        prepared.branch, false, uniqueDestinations, apply
+                    )
+                    if (resultText.startsWith("Committed ")) {
+                        postResult {
+                            if (uniqueDestinations.toSet() == prepared.destinations.toSet())
+                                clearCommittedInputs()
+                            else notifyUser("The non-ignored files were committed. Inputs remain selected so you can remove the ignored files.")
+                        }
+                    }
+                    resultText
+                }
+            } finally {
+                if (!keep || isDestroyed) releaseStaging(prepared.directory)
             }
         }
-        if (filePath.isNotEmpty()) paths += filePath
-        return paths
     }
 
-    private fun showDuplicateInputs(paths: List<String>, preview: Boolean, push: Boolean) = with(ui) {
-        dialog("Duplicate destination paths")
+    private fun showDuplicateInputs(
+        paths: List<String>,
+        onReplace: () -> Unit,
+        onCancel: () -> Unit
+    ) = with(ui) {
+        var resolved = false
+        val modal = dialog("Duplicate destination paths")
             .setMessage(
                 "More than one input writes to:\n${paths.joinToString("\n")}\n\n" +
-                    "Change Folder or the written file path to rename an output, remove inputs, " +
-                    "or explicitly choose Replace. Nothing has been committed."
+                    "Replace chooses the last listed input for each path. The exact imported copy will be used."
             )
-            .setPositiveButton("Replace") { _, _ -> submit(preview, push, replaceDuplicates = true) }
-            .setNeutralButton("Remove attachments") { _, _ ->
-                picked = emptyList()
-                zip = null
-                showChosen()
-                notifyUser("Removed selected files and ZIP. Written content and its path were kept.")
-            }
+            .setPositiveButton("Replace", null)
             .setNegativeButton("Cancel", null)
             .present()
+        modal.setButton(android.app.AlertDialog.BUTTON_POSITIVE, "Replace") { _, _ ->
+            resolved = true
+            onReplace()
+        }
+        modal.setButton(android.app.AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ ->
+            resolved = true
+            onCancel()
+        }
+        modal.setOnDismissListener { if (!resolved) onCancel() }
+    }
+
+    private fun showIgnoredInputs(paths: List<String>, onCommitSubset: () -> Unit, onCancel: () -> Unit) = with(ui) {
+        var resolved = false
+        val modal = dialog("Git will ignore some files")
+            .setMessage(
+                "These requested files are ignored by .gitignore and will not be committed:\n" +
+                    paths.joinToString("\n") +
+                    "\n\nCommit only the other files? The ignored inputs will remain in the editor."
+            )
+            .setPositiveButton("Commit other files", null)
+            .setNegativeButton("Cancel", null)
+            .present()
+        modal.setButton(android.app.AlertDialog.BUTTON_POSITIVE, "Commit other files") { _, _ ->
+            resolved = true
+            onCommitSubset()
+        }
+        modal.setButton(android.app.AlertDialog.BUTTON_NEGATIVE, "Cancel") { _, _ ->
+            resolved = true
+            onCancel()
+            notifyUser("Nothing was committed. Your inputs are unchanged.")
+        }
+        modal.setOnDismissListener {
+            if (!resolved) {
+                onCancel()
+                notifyUser("Nothing was committed. Your inputs are unchanged.")
+            }
+        }
+    }
+
+    private fun releaseStaging(directory: File) {
+        cleanupStaging(directory)
+        if (staged == directory) staged = null
+    }
+
+    private fun dropStaging() {
+        staged?.let(::releaseStaging)
     }
 
     private fun showAuthor(): Unit = with(ui) {
@@ -1249,7 +1659,7 @@ class MainActivity : Activity() {
         formField(form, "New path", to, 0)
         dialog("Rename or move").setView(scrolling(form)).setPositiveButton("Next") { _, _ ->
             val new = to.text.toString().trim().trim('/')
-            if (new.isNotEmpty() && new != file) commitChange("Rename $file to $new") { root ->
+            if (new.isNotEmpty() && new != file) commitChange("Rename $file to $new", listOf(file, new)) { root ->
                 val from = target(root, file)
                 val dest = target(root, new)
                 check(from.isFile) { "$file is no longer there" }
@@ -1260,16 +1670,32 @@ class MainActivity : Activity() {
     }
 
     private fun removeFile(file: String) {
-        commitChange("Delete $file") { root ->
+        commitChange("Delete $file", listOf(file)) { root ->
             check(target(root, file).delete()) { "Could not delete $file" }
         }
     }
 
-    private fun commitChange(msg: String, apply: (File) -> Unit) = with(ui) {
+    private fun commitChange(msg: String, destinations: List<String>, apply: (File) -> Unit) = with(ui) {
         fun run(push: Boolean) {
             val who = prefs.getString("author", "").orEmpty().ifBlank { "EZyPush" }
             val mail = prefs.getString("email", "").orEmpty().ifBlank { "repopush@localhost" }
-            onRepo("Committing…") { repo, branch -> repo.commitAndPush(msg, who, mail, branch, push, apply) }
+            onRepo("Committing…") { repo, branch ->
+                if (push) {
+                    val preview = repo.preview(branch, destinations, apply)
+                    val state = repo.reviewedState
+                    postResult {
+                        showPreview(preview) {
+                            onRepo("Committing and pushing…") { pushRepo, pushBranch ->
+                                pushRepo.expectedState = state
+                                pushRepo.commitAndPush(msg, who, mail, pushBranch, true, destinations, apply)
+                            }
+                        }
+                    }
+                    "Changes ready for review."
+                } else {
+                    repo.commitAndPush(msg, who, mail, branch, false, destinations, apply)
+                }
+            }
         }
         dialog(msg).setMessage("This is saved as a commit.")
             .setPositiveButton("Commit & push") { _, _ -> run(true) }
@@ -1651,8 +2077,7 @@ class MainActivity : Activity() {
                 source.error = "Enter the app’s repo as owner/name"
                 source.requestFocus()
             } else {
-                prefs.edit().putString("update", name).apply()
-                update(name)
+                update(name, remember = true)
             }
         }, gap(20))
         page.addView(form, gap(16))
@@ -1660,10 +2085,12 @@ class MainActivity : Activity() {
 
     private val installedVersion get() = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
 
-    private fun update(name: String) {
+    private fun update(name: String, remember: Boolean = false) {
         perform("Checking for updates…") {
             val source = Update(name, github)
-            val release = source.newer(installedVersion)
+            val release = saveAfterCheck({ source.newer(installedVersion) }) {
+                if (remember) prefs.edit().putString("update", name).apply()
+            }
             if (release == null) "No update available." else {
                 install(source.download(release, File(cacheDir, "update.apk")))
                 "Confirm the update when asked."
@@ -1689,8 +2116,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showPreview(result: String, onCommit: (() -> Unit)? = null) {
-        PreviewScreen(this, ui, selected, result, onCommit).show()
+    private fun showPreview(result: String, onCancel: () -> Unit = {}, onCommit: (() -> Unit)? = null) {
+        PreviewScreen(this, ui, selected, result, onCommit, onCancel).show()
     }
 
     private fun showText(title: String, value: String, diff: Boolean) = with(ui) {
@@ -1757,30 +2184,6 @@ class MainActivity : Activity() {
             startActivity(intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
         else if (code != PackageInstaller.STATUS_SUCCESS)
             notifyUser("Update failed: " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE), true)
-    }
-
-    private fun eachEntry(uri: Uri, action: (String, ZipInputStream) -> Unit) {
-        ZipInputStream(contentResolver.openInputStream(uri)!!.buffered()).use { z ->
-            while (true) {
-                val entry = z.nextEntry ?: break
-                val parts = entry.name.split("/")
-                if (!entry.isDirectory && parts[0] != "__MACOSX" && parts.none { it.equals(".git", true) })
-                    action(entry.name, z)
-            }
-        }
-    }
-
-    private fun unzip(uri: Uri, root: File, dir: String, stripTop: Boolean) {
-        val names = mutableListOf<String>()
-        eachEntry(uri) { name, _ -> names.add(name) }
-        require(names.isNotEmpty()) { "No files found in that zip" }
-        val top = names[0].substringBefore('/') + "/"
-        // A hidden top folder such as .github is real content, so keep it
-        val prefix = if (stripTop && !top.startsWith(".") && names.all { it.startsWith(top) }) top else ""
-        eachEntry(uri) { name, z ->
-            val path = listOf(dir, name.removePrefix(prefix)).filter { it.isNotEmpty() }.joinToString("/")
-            target(root, path).outputStream().use { z.copyTo(it) }
-        }
     }
 
     /** Keeps writes inside the repo and away from .git */

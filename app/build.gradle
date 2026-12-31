@@ -2,7 +2,7 @@ plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 android {
   namespace 'com.repopush'
   compileSdk 34
-  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.11')
+  defaultConfig { applicationId 'com.repopush'; minSdk 26; targetSdk 34; versionCode 100 + (System.getenv('GITHUB_RUN_NUMBER') ?: '0').toInteger(); versionName((System.getenv('RELEASE') ?: '').replaceFirst('^v', '')  ?: '3.14')
     buildConfigField 'String', 'CLIENT_ID', "\"${System.getenv('CLIENT_ID') ?: ''}\""
     buildConfigField 'String', 'APP_SLUG', "\"${System.getenv('APP_SLUG') ?: ''}\""
     buildConfigField 'String', 'UPDATE_REPO', "\"${System.getenv('GITHUB_REPOSITORY') ?: ''}\""
@@ -16,6 +16,8 @@ android {
       }
     }
   }
+  // Same key as before, so a release installs over the debug builds
+  buildTypes { release { debuggable false; signingConfig signingConfigs.debug } }
   compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
   kotlinOptions { jvmTarget = '17' }
   packaging { resources { excludes += ['about.html', 'plugin.properties', 'META-INF/*', 'OSGI-INF/**'] } }
@@ -30,4 +32,5 @@ dependencies {
   implementation 'com.github.mwiede:jsch:0.2.17'
   implementation 'org.slf4j:slf4j-nop:1.7.36'
   testImplementation 'junit:junit:4.13.2'
+  testImplementation 'org.json:json:20240303'
 }
