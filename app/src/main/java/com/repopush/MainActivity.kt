@@ -893,15 +893,11 @@ class MainActivity : Activity() {
         val name = selected
         val savedOrLiveDraft = if (repo.name == selected && branch == from) currentDraft()
             else loadDraft(name, from)
-        if (to != null && delete) {
-            val destinationDraft = loadDraft(name, to)
-            if (destinationDraft != null && hasStoredDraftContent(
-                    destinationDraft.files.size, destinationDraft.zip != null, destinationDraft.folder,
-                    destinationDraft.path, destinationDraft.content, destinationDraft.message
-                )) {
-                notifyUser("A saved draft already exists for $to. Resolve that draft before renaming this branch.", true)
-                return
-            }
+        if (to != null && delete && loadDraft(name, to)?.let { draft ->
+                draftHasMeaningfulContent(draft) || draft.content.isNotEmpty()
+            } == true) {
+            notifyUser("A saved draft already exists for $to. Resolve that draft before renaming this branch.", true)
+            return
         }
         if (repo.name == selected && branch == from) saveDraft()
         perform("Updating branches…") {
@@ -916,22 +912,18 @@ class MainActivity : Activity() {
                     saveDraft()
                     if (change == BranchChange.RENAME) {
                         val destination = requireNotNull(to)
-                        val destinationDraft = loadDraft(name, destination)
                         val draftToMove = savedOrLiveDraft ?: loadDraft(name, from)
                         if (draftToMove != null) {
                             if (!drafts.hasBranch(name, from)) drafts.save(name, from, draftToMove)
-                            if (destinationDraft != null) drafts.removeBranch(name, destination)
+                            // A visit can cache an empty form. The check above protects nonempty drafts.
+                            drafts.removeBranch(name, destination)
                             drafts.renameBranch(name, from, destination)
                             prefs.edit()
                                 .putString(draftPreferenceKey(name, destination), draftToMove.toJson())
                                 .remove(draftPreferenceKey(name, from))
                                 .apply()
                         } else {
-                            drafts.removeBranch(name, destination)
-                            prefs.edit()
-                                .remove(draftPreferenceKey(name, from))
-                                .remove(draftPreferenceKey(name, destination))
-                                .apply()
+                            prefs.edit().remove(draftPreferenceKey(name, from)).apply()
                         }
                     }
                     if (current == from) {

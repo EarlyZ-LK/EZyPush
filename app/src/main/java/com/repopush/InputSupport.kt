@@ -29,16 +29,11 @@ internal class DraftVault<T> {
         moved.forEach { (key, draft) -> drafts[DraftKey(to, key.branch)] = draft }
     }
 
-    fun renameBranch(
-        repository: String, from: String, to: String, replaceEmptyDestination: Boolean = false
-    ) {
+    fun renameBranch(repository: String, from: String, to: String) {
         val source = DraftKey(repository, from)
         val destination = DraftKey(repository, to)
         val draft = drafts[source] ?: return
-        if (drafts.containsKey(destination)) {
-            check(replaceEmptyDestination) { "A draft already exists for $to." }
-            drafts.remove(destination)
-        }
+        check(!drafts.containsKey(destination)) { "A draft already exists for $to." }
         drafts.remove(source)
         drafts[destination] = draft
     }
@@ -58,10 +53,6 @@ internal fun hasDraftContent(
     fileCount: Int, hasZip: Boolean, folder: String, path: String, content: String, message: String
 ): Boolean = fileCount > 0 || hasZip || folder.isNotBlank() || path.isNotBlank() ||
     content.isNotBlank() || message.isNotBlank()
-
-internal fun hasStoredDraftContent(
-    fileCount: Int, hasZip: Boolean, folder: String, path: String, content: String, message: String
-): Boolean = hasDraftContent(fileCount, hasZip, folder, path, content, message) || content.isNotEmpty()
 
 internal fun ignoredRequestedPaths(requested: List<String>, ignored: Set<String>): List<String> {
     val normalized = ignored.map { it.replace('\\', '/').trimEnd('/') }.toSet()

@@ -20,7 +20,6 @@
 - Ignore checks now honor index entries, nested `.gitignore` rules, negation, repository excludes and the configured global excludes file.
 - Branch renames preflight local and fetched remote ref conflicts, drafts move rather than copy, and first-repository selection uses one saved draft snapshot.
 - Preview and push refresh remote refs before ignore checks; local-only commits remain offline.
-- Branch rename blocks hierarchical ref-path collisions before push, preserves meaningful destination drafts, and replaces only empty draft placeholders.
 
 ## 3.11
 

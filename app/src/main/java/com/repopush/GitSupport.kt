@@ -96,8 +96,9 @@ internal fun requireAvailableBranchRename(git: Git, from: String, to: String) {
     check(repository.findRef("refs/heads/$to") == null) {
         "A local branch named $to already exists. Rename or delete it before continuing."
     }
+    // Git cannot store both a branch and a sub-branch under the same ref path.
     check(!repository.refDatabase.isNameConflicting("refs/heads/$to") &&
-        !repository.refDatabase.isNameConflicting("refs/remotes/origin/$to")) {
+          !repository.refDatabase.isNameConflicting("refs/remotes/origin/$to")) {
         "Branch $to conflicts with an existing branch path. Choose a different name."
     }
 }
