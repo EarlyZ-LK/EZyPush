@@ -148,24 +148,20 @@ class Repo(base: File, val name: String, private val github: GitHub) {
         }
     }
 
-    fun compare(wanted: String?, other: String): String {
+    class Comparison(val current: String, val other: String, val ahead: List<String>, val behind: List<String>, val files: String)
+
+    fun compare(wanted: String?, other: String): Comparison {
         sync(wanted).use { git ->
             val repo = git.repository
             val mine = checkNotNull(repo.resolve("HEAD")) { "The repository is empty." }
             val theirs = checkNotNull(repo.resolve("refs/remotes/origin/$other")) { "Branch $other not found" }
-            val ahead = git.log().add(mine).not(theirs).call().toList()
-            val behind = git.log().add(theirs).not(mine).call().toList()
+            val ahead = git.log().add(mine).not(theirs).call().map { "${it.name.take(7)}  ${it.shortMessage}\n${it.authorIdent.name}" }
+            val behind = git.log().add(theirs).not(mine).call().map { "${it.name.take(7)}  ${it.shortMessage}\n${it.authorIdent.name}" }
+            // Also fills the line-by-line patches, from the other branch to this one
             val files = repo.newObjectReader().use { reader ->
-                fun tree(id: ObjectId) = CanonicalTreeParser(null, reader, repo.resolve(id.name + "^{tree}"))
-                git.diff().setOldTree(tree(theirs)).setNewTree(tree(mine)).setShowNameAndStatusOnly(true).call()
-                    .joinToString("\n") {
-                        it.changeType.name.take(1) + "  " + if (it.changeType == DiffEntry.ChangeType.DELETE) it.oldPath else it.newPath
-                    }
+                changes(git, theirs, CanonicalTreeParser(null, reader, repo.resolve(mine.name + "^{tree}")))
             }
-            return "${repo.branch} compared with $other\n${ahead.size} ahead, ${behind.size} behind\n\n" +
-                "Files that differ (A added, M modified, D deleted):\n${files.ifEmpty { "none" }}\n\n" +
-                "Only in ${repo.branch}:\n${lines(ahead.take(30)).ifEmpty { "none" }}\n\n" +
-                "Only in $other:\n${lines(behind.take(30)).ifEmpty { "none" }}"
+            return Comparison(repo.branch, other, ahead, behind, files)
         }
     }
 

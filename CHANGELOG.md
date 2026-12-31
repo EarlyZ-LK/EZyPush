@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.15
+
+- Branch compare opens its own screen with ahead/behind, commits, colour-marked files and line changes.
+- File cards show the file name first, with its folder underneath.
+
 ## 3.14
 
 - A repository with no release now shows an error instead of "No update available".

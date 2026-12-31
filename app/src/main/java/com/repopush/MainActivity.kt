@@ -1712,7 +1712,10 @@ class MainActivity : Activity() {
                     dialog("Compare with").setItems(names.toTypedArray()) { _, index ->
                         perform("Comparing branches…") {
                             val comparison = repo.compare(branch, names[index])
-                            postResult { output.text = comparison }
+                            postResult {
+                                output.text = ""
+                                showComparison(comparison)
+                            }
                             "Compare finished."
                         }
                     }.setNegativeButton("Cancel", null).present()
@@ -1720,6 +1723,29 @@ class MainActivity : Activity() {
             }
             "Choose a branch."
         }
+    }
+
+    private fun showComparison(c: Repo.Comparison) = with(ui) {
+        val header = column()
+        val top = card()
+        top.addView(label(c.current, 15, ink, mono), gap())
+        top.addView(label("compared with", 12, muted), gap(4))
+        top.addView(label(c.other, 15, blue, mono), gap(4))
+        top.addView(label("↑ ${c.ahead.size} ahead    ↓ ${c.behind.size} behind", 16, ink, strong), gap(12))
+        if (c.files.isNotEmpty())
+            top.addView(label("Green lines are in ${c.current}. Red lines are in ${c.other}.", 12, muted), gap(8))
+        header.addView(top, gap())
+        for ((branchName, commits) in listOf(c.current to c.ahead, c.other to c.behind)) {
+            if (commits.isEmpty()) continue
+            header.addView(heading("Only in $branchName", 15), gap(16))
+            val list = card()
+            commits.take(30).forEachIndexed { i, commit ->
+                list.addView(label(commit, 13, ink, mono), gap(if (i == 0) 0 else 12))
+            }
+            if (commits.size > 30) list.addView(label("And ${commits.size - 30} more", 12, muted), gap(8))
+            header.addView(list, gap(8))
+        }
+        PreviewScreen(this@MainActivity, ui, selected, c.files, null, title = "Compare", header = header).show()
     }
 
     private fun exportTo(uri: Uri) {

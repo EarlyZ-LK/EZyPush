@@ -10,7 +10,9 @@ import android.widget.*
 internal class PreviewScreen(
     private val activity: Activity, private val ui: Ui, private val repo: String,
     result: String, private val onCommit: (() -> Unit)?,
-    private val onCancel: () -> Unit = {}
+    private val onCancel: () -> Unit = {},
+    private val title: String = "Preview",
+    private val header: View? = null
 ) {
     private var confirmed = false
     private val diffs = HashMap(patches) // a later operation must not change what is on screen
@@ -30,14 +32,15 @@ internal class PreviewScreen(
         val page = column().apply { setBackgroundColor(canvas) }
         val bar = row().apply { setPadding(dp(8), dp(8), dp(8), dp(8)) }
         bar.addView(iconButton(Icon.BACK, "Back") { screen.dismiss() })
-        val title = column()
-        title.addView(heading("Preview", 20), gap())
-        title.addView(label(repo, 12, muted, mono), gap())
-        bar.addView(title, weight(8))
+        val names = column()
+        names.addView(heading(title, 20), gap())
+        names.addView(label(repo, 12, muted, mono), gap())
+        bar.addView(names, weight(8))
         page.addView(bar, gap())
 
         val body = column().apply { setPadding(dp(12), 0, dp(12), dp(24)) }
         if (notes.isNotEmpty()) body.addView(label(notes, 13, muted), gap(4))
+        if (header != null) body.addView(header, gap(4))
         val summary = card()
         val top = row()
         top.addView(heading("${files.size} file${if (files.size == 1) "" else "s"} changed", 17), weight())
@@ -70,8 +73,9 @@ internal class PreviewScreen(
         })
         head.addView(label("+${count(path, '+')} −${count(path, '-')}", 12, muted, mono), weight(8))
         card.addView(head, gap())
-        val name = label(path, 14, ink, mono)
+        val name = label(path.substringAfterLast('/'), 15, ink, strong)
         card.addView(name, gap(8))
+        if ('/' in path) card.addView(label(path.substringBeforeLast('/'), 12, muted, mono), gap(2))
         val diff = column().apply { visibility = View.GONE }
         card.addView(diff, gap(8))
         fun toggle() {
