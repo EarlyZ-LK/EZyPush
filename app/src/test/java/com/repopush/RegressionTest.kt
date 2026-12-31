@@ -188,6 +188,9 @@ class RegressionTest {
     @Test fun textOnlyDraftIsMeaningfulAndBranchRenameNeverOverwritesAnotherDraft() {
         assertTrue(hasDraftContent(0, false, "", "", "draft body", ""))
         assertTrue(hasDraftContent(0, false, "", "", "", "commit message"))
+        assertFalse(hasStoredDraftContent(0, false, "", "", "", ""))
+        assertTrue(hasStoredDraftContent(0, false, "", "", "body", ""))
+        assertTrue(hasStoredDraftContent(0, false, "", "", " ", ""))
 
         val drafts = DraftVault<String>()
         drafts.save("owner/repo", "feature", "source draft")
@@ -197,6 +200,56 @@ class RegressionTest {
         assertTrue(error?.message.orEmpty().contains("draft already exists"))
         assertEquals("source draft", drafts.load("owner/repo", "feature"))
         assertEquals("destination draft", drafts.load("owner/repo", "renamed"))
+
+        drafts.save("owner/repo", "old-name", "current draft")
+        drafts.save("owner/repo", "new-name", "")
+        drafts.renameBranch("owner/repo", "old-name", "new-name", replaceEmptyDestination = true)
+        assertNull(drafts.load("owner/repo", "old-name"))
+        assertEquals("current draft", drafts.load("owner/repo", "new-name"))
+    }
+
+    @Test fun branchRenameRejectsBothRefPathConflictDirectionsAndAllowsSiblingNames() {
+        val (directory, git) = repository()
+        try {
+            val head = git.repository.resolve("HEAD")
+            git.repository.updateRef("refs/remotes/origin/feature").apply {
+                setNewObjectId(head)
+                setForceUpdate(true)
+            }.update()
+
+            fun update(ref: String) {
+                git.repository.updateRef(ref).apply {
+                    setNewObjectId(head)
+                    setForceUpdate(true)
+                }.update()
+            }
+            fun delete(ref: String) {
+                git.repository.updateRef(ref).delete()
+            }
+            fun conflict(to: String): Throwable? =
+                runCatching { requireAvailableBranchRename(git, "feature", to) }.exceptionOrNull()
+
+            update("refs/heads/release")
+            assertTrue(conflict("release/v2")?.message.orEmpty().contains("conflicts with an existing branch path"))
+            delete("refs/heads/release")
+            update("refs/heads/release/v1")
+            assertTrue(conflict("release")?.message.orEmpty().contains("conflicts with an existing branch path"))
+            delete("refs/heads/release/v1")
+
+            update("refs/remotes/origin/release")
+            assertTrue(conflict("release/v2")?.message.orEmpty().contains("conflicts with an existing branch path"))
+            delete("refs/remotes/origin/release")
+            update("refs/remotes/origin/release/v2")
+            assertTrue(conflict("release")?.message.orEmpty().contains("conflicts with an existing branch path"))
+            update("refs/heads/release/v1")
+            update("refs/heads/release/v2")
+            update("refs/remotes/origin/release/v1")
+            assertNull(conflict("release/v3"))
+
+        } finally {
+            git.close()
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun previewSeparatesEmptyExistingAndProposedCommitStates() {
@@ -239,7 +292,9 @@ class RegressionTest {
                 .call()
             git.commit().setMessage("ignore tmp").setAuthor(PersonIdent("Test", "test@example.com"))
                 .setCommitter(PersonIdent("Test", "test@example.com")).call()
-            File(git.repository.directory, "info/exclude").writeText("excluded.dat\n")
+            val exclude = File(git.repository.directory, "info/exclude")
+            Files.createDirectories(exclude.toPath().parent)
+            exclude.writeText("excluded.dat\n")
             val global = File(directory, "global-ignore").apply { writeText("global.dat\n") }
             git.repository.config.setString("core", null, "excludesFile", global.absolutePath)
             git.repository.config.save()
@@ -258,10 +313,10 @@ class RegressionTest {
     }
 
     @Test fun ignoredSelectionStillAllowsExplicitNonIgnoredSubsetAndKeepsIgnoredInput() {
-        assertEquals(listOf("save.txt"), ignoredRequestedPaths(
-            listOf("save.txt", "notes.tmp"), setOf("notes.tmp")
-        ))
-        assertEquals(listOf("save.txt"), listOf("save.txt", "notes.tmp") - setOf("notes.tmp"))
+        val requested = listOf("save.txt", "notes.tmp")
+        val ignored = ignoredRequestedPaths(requested, setOf("notes.tmp"))
+        assertEquals(listOf("notes.tmp"), ignored)
+        assertEquals(listOf("save.txt"), requested - ignored.toSet())
     }
 
     @Test fun pushAndPreviewRefreshRefsButLocalCommitDoesNot() {

@@ -96,6 +96,10 @@ internal fun requireAvailableBranchRename(git: Git, from: String, to: String) {
     check(repository.findRef("refs/heads/$to") == null) {
         "A local branch named $to already exists. Rename or delete it before continuing."
     }
+    check(!repository.refDatabase.isNameConflicting("refs/heads/$to") &&
+        !repository.refDatabase.isNameConflicting("refs/remotes/origin/$to")) {
+        "Branch $to conflicts with an existing branch path. Choose a different name."
+    }
 }
 
 internal fun pushActionLabel(commitCount: Int, branch: String): String {
