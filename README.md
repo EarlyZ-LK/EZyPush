@@ -2,7 +2,7 @@
 
 Commit and push to public or private GitHub repositories from Android, with GitHub sign-in or a deploy key.
 
-**Version 3.16** · Android 8.0 or later
+**Version 3.17** · Android 8.0 or later
 
 ## Quick start
 1. Download the APK from this repository’s **Releases** page, install it and open **Repos**.

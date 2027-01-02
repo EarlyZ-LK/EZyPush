@@ -1627,8 +1627,8 @@ class MainActivity : Activity() {
         onRepo("Comparing with GitHub…") { repo, target ->
             val result = repo.pending(target)
             postResult {
-                output.text = result
-                showPreview(result)
+                output.text = ""
+                showComparison(result, local = true)
             }
             "Compare ready."
         }
@@ -1725,19 +1725,24 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun showComparison(c: Repo.Comparison) = with(ui) {
+    private fun showComparison(c: Repo.Comparison, local: Boolean = false) = with(ui) {
         val header = column()
         val top = card()
-        top.addView(label(c.current, 15, ink, mono), gap())
+        top.addView(label(if (local) "This phone · ${c.current}" else c.current, 15, ink, mono), gap())
         top.addView(label("compared with", 12, muted), gap(4))
         top.addView(label(c.other, 15, blue, mono), gap(4))
         top.addView(label("↑ ${c.ahead.size} ahead    ↓ ${c.behind.size} behind", 16, ink, strong), gap(12))
+        val mine = if (local) "this phone" else c.current
         if (c.files.isNotEmpty())
-            top.addView(label("Green lines are in ${c.current}. Red lines are in ${c.other}.", 12, muted), gap(8))
+            top.addView(label("Green lines are on $mine. Red lines are on ${c.other}.", 12, muted), gap(8))
+        else if (c.ahead.isEmpty() && c.behind.isEmpty())
+            top.addView(label(withIcon(Icon.CHECK, if (local) "Up to date with GitHub" else "Branches match", green), 14, green), gap(8))
         header.addView(top, gap())
-        for ((branchName, commits) in listOf(c.current to c.ahead, c.other to c.behind)) {
+        val groups = listOf((if (local) "Not pushed yet" else "Only in ${c.current}") to c.ahead,
+            (if (local) "Only on GitHub" else "Only in ${c.other}") to c.behind)
+        for ((groupName, commits) in groups) {
             if (commits.isEmpty()) continue
-            header.addView(heading("Only in $branchName", 15), gap(16))
+            header.addView(heading(groupName, 15), gap(16))
             val list = card()
             commits.take(30).forEachIndexed { i, commit ->
                 list.addView(label(commit, 13, ink, mono), gap(if (i == 0) 0 else 12))

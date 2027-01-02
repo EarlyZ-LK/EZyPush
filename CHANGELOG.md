@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.17
+
+- Compare with GitHub uses the same screen as branch compare, with a clear up-to-date state.
+
 ## 3.16
 
 - Run a workflow from the Actions screen, with a branch and optional inputs.

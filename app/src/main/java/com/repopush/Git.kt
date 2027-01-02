@@ -322,23 +322,18 @@ class Repo(base: File, val name: String, private val github: GitHub) {
     }
 
     /** Local commits and changed files compared with GitHub. */
-    fun pending(wanted: String?): String = sync(wanted).use { git ->
+    /** The local branch against its copy on GitHub. */
+    fun pending(wanted: String?): Comparison = sync(wanted).use { git ->
         val repo = git.repository
         val remote = repo.resolve("refs/remotes/origin/${repo.branch}")
-        val head = repo.resolve("HEAD") ?: return@use "Nothing committed yet."
+        val head = repo.resolve("HEAD") ?: return@use Comparison(repo.branch, "GitHub", emptyList(), emptyList(), "")
         val comparison = branchCommits(git, head, remote)
         val files = repo.newObjectReader().use { reader ->
             changes(git, remote, CanonicalTreeParser(null, reader, repo.resolve(head.name + "^{tree}")))
         }
-
-        val merge = comparison.incoming.isNotEmpty() && comparison.outgoing.isNotEmpty()
-        "Destination: ${repo.branch}\n" +
-            "Outgoing commits: ${comparison.outgoing.size}\n" +
-            "Incoming commits: ${comparison.incoming.size}\n" +
-            "Merge required: ${if (merge) "Yes — branches have diverged." else "No."}\n\n" +
-            "Outgoing commits:\n${lines(comparison.outgoing).ifEmpty { "none" }}\n\n" +
-            "Incoming commits:\n${lines(comparison.incoming).ifEmpty { "none" }}\n\n" +
-            "Affected files:\n${files.ifEmpty { "No file differences." }}"
+        fun cards(commits: List<RevCommit>) =
+            commits.map { "${it.name.take(7)}  ${it.shortMessage}\n${it.authorIdent.name}" }
+        Comparison(repo.branch, "GitHub", cards(comparison.outgoing.toList()), cards(comparison.incoming.toList()), files)
     }
 
     /** Lists what differs from the old commit and keeps each file's patch for viewing. */
