@@ -2,8 +2,6 @@ package com.repopush
 
 import android.app.Activity
 import android.app.Dialog
-import android.content.Intent
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.View
@@ -21,7 +19,7 @@ internal class ActionsScreen(
     private val selected: String, private val saved: List<String>
 ) {
     private class Run(val repo: String, val title: String, val detail: String, val status: String,
-                      val result: String, val url: String, val started: String) {
+                      val result: String, val url: String, val started: String, val id: Long) {
         val active get() = status != "completed"
     }
 
@@ -117,7 +115,7 @@ internal class ActionsScreen(
                 Run(name, r.optString("display_title"),
                     "${r.optString("name")} #${r.optInt("run_number")} · ${r.optString("head_branch")}",
                     r.optString("status"), r.optString("conclusion"), r.optString("html_url"),
-                    r.optString("run_started_at"))
+                    r.optString("run_started_at"), r.optLong("id"))
             }
         } finally {
             c.disconnect()
@@ -213,7 +211,7 @@ internal class ActionsScreen(
 
     private fun render(runs: List<Run>, errors: List<String>): Unit = with(ui) {
         rows.removeAllViews()
-        updated.text = "Updated just now. Tap a run to open it on GitHub."
+        updated.text = "Updated just now. Tap a run for details."
         for (error in errors) rows.addView(label(error, 14, danger), gap(8))
         val sorted = runs.sortedByDescending { it.started }
         section("Running", sorted.filter { it.active }, "Nothing is running.")
@@ -241,7 +239,7 @@ internal class ActionsScreen(
                 background = interactive(surface, line, 14)
                 isFocusable = true
                 setOnClickListener {
-                    runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(run.url))) }
+                    RunDetails(activity, ui, github, run.repo, run.id, run.title, run.url).show()
                 }
             }
             val top = row()

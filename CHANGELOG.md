@@ -1,5 +1,9 @@
 # Changelog
 
+## 3.18
+
+- Run details show jobs, steps and the error log, with re-run and cancel.
+
 ## 3.17
 
 - Compare with GitHub uses the same screen as branch compare, with a clear up-to-date state.
